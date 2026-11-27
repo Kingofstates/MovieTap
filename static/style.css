@@ -388,19 +388,6 @@ body {
   margin-bottom: 8px;
   color: #ffffff;
   text-shadow: 0 4px 20px rgba(0, 0, 0, 0.8);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-}
-
-.brand-title-logo {
-  width: 52px;
-  height: 52px;
-  border-radius: 12px;
-  object-fit: contain;
-  box-shadow: 0 4px 18px rgba(245, 197, 24, 0.25);
-  flex-shrink: 0;
 }
 
 .center-brand-title span {
@@ -2139,13 +2126,6 @@ video::cue {
     letter-spacing: -0.5px;
     line-height: 1.1;
     margin-bottom: 6px;
-    gap: 10px;
-  }
-
-  .brand-title-logo {
-    width: 38px;
-    height: 38px;
-    border-radius: 9px;
   }
 
   .center-brand-tagline {
