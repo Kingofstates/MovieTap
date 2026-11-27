@@ -21,8 +21,8 @@ from fastapi.middleware.cors import CORSMiddleware
 import httpx
 
 import urllib.parse
-from app.client import MovieBoxClient, STREAM_REFERER
-from app.providers import SearchAggregator, DramachiProvider, FourKHdHubProvider
+from app.client import MovieBoxClient, STREAM_REFERER, is_excluded_kids_or_serial
+from app.providers import SearchAggregator, DramachiProvider, fetch_external_page_details_and_servers
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -71,6 +71,10 @@ HOMEPAGE_CACHE = {}
 HOMEPAGE_CACHE_TIME = {}
 CACHE_TTL = 900  # 15 minutes
 
+SEARCH_CACHE = {}
+SEARCH_CACHE_TIME = {}
+SEARCH_CACHE_TTL = 300  # 5 minutes
+
 def get_cached_catalog(key: str) -> Optional[list]:
     now = time.time()
     if key in HOMEPAGE_CACHE and (now - HOMEPAGE_CACHE_TIME.get(key, 0) < CACHE_TTL):
@@ -113,12 +117,15 @@ def mcu_sort_key(item):
 async def fetch_marvel_catalog() -> list:
     loop = asyncio.get_event_loop()
     mcu_search_terms = [
-        # MCU Movies Chronology: Latest down to 2008
+        # MCU Movies & Series Chronology: Latest down to 2008
         "Avengers: Secret Wars", "Avengers: Doomsday", "Spider-Man: Brand New Day",
-        "Thunderbolts", "Captain America: Brave New World", "Deadpool & Wolverine",
-        "The Marvels", "Guardians of the Galaxy Vol. 3", "Ant-Man and the Wasp: Quantumania",
-        "Black Panther: Wakanda Forever", "Thor: Love and Thunder", "Doctor Strange in the Multiverse of Madness",
-        "Spider-Man: No Way Home", "Eternals", "Shang-Chi", "Black Widow",
+        "Daredevil: Born Again", "Thunderbolts", "Captain America: Brave New World",
+        "Agatha All Along", "Deadpool & Wolverine", "Echo", "The Marvels",
+        "Loki", "Secret Invasion", "Guardians of the Galaxy Vol. 3", "Ant-Man and the Wasp: Quantumania",
+        "Black Panther: Wakanda Forever", "She-Hulk", "Thor: Love and Thunder", "Ms. Marvel",
+        "Doctor Strange in the Multiverse of Madness", "Moon Knight", "Spider-Man: No Way Home",
+        "Hawkeye", "Eternals", "What If", "Shang-Chi", "Black Widow",
+        "The Falcon and the Winter Soldier", "WandaVision",
         "Spider-Man: Far From Home", "Avengers: Endgame", "Captain Marvel",
         "Ant-Man and the Wasp", "Avengers: Infinity War", "Black Panther",
         "Thor: Ragnarok", "Spider-Man: Homecoming", "Guardians of the Galaxy Vol. 2",
@@ -133,7 +140,7 @@ async def fetch_marvel_catalog() -> list:
         async with sem:
             try:
                 res = await loop.run_in_executor(None, client.search, term, 1)
-                return [it for it in (res[:2] if res else []) if not it.get("is_series")]
+                return [it for it in (res[:2] if res else []) if not is_excluded_kids_or_serial(it)]
             except Exception:
                 return []
 
@@ -144,7 +151,7 @@ async def fetch_marvel_catalog() -> list:
     seen = set()
     for r in raw_items:
         sid = r.get("id")
-        if sid and sid not in seen and not r.get("is_series"):
+        if sid and sid not in seen and not is_excluded_kids_or_serial(r):
             seen.add(sid)
             unique.append(r)
             
@@ -156,35 +163,44 @@ async def fetch_anime_catalog() -> list:
     mb_items = []
     try:
         raw_mb = await loop.run_in_executor(None, client.get_homepage, "3", 1)
-        mb_items = [it for it in raw_mb if not it.get("is_series")]
+        mb_items = [it for it in raw_mb if not is_excluded_kids_or_serial(it)]
     except Exception:
         pass
     
-    popular_queries = ["Demon Slayer Mugen Train", "Suzume", "Your Name", "Spirited Away", "Jujutsu Kaisen 0", "Weathering with You", "A Silent Voice", "Princess Mononoke", "Howl's Moving Castle", "The Boy and the Heron"]
-    popular_items = []
-    for q in popular_queries:
-        try:
-            res = await loop.run_in_executor(None, client.search, q, 1)
-            if res:
-                for it in res:
-                    if not it.get("is_series"):
-                        popular_items.append(it)
-                        break
-        except Exception:
-            pass
+    popular_queries = [
+        "Attack on Titan", "Solo Leveling", "Jujutsu Kaisen", "Demon Slayer",
+        "Naruto Shippuden", "One Piece", "Death Note", "Doraemon",
+        "Suzume", "Your Name", "Spirited Away", "Jujutsu Kaisen 0"
+    ]
+    sem = asyncio.Semaphore(8)
+
+    async def fetch_q(q):
+        async with sem:
+            try:
+                res = await loop.run_in_executor(None, client.search, q, 1)
+                if res:
+                    for it in res:
+                        if not is_excluded_kids_or_serial(it):
+                            return it
+            except Exception:
+                pass
+            return None
+
+    pop_res = await asyncio.gather(*[fetch_q(q) for q in popular_queries])
+    popular_items = [it for it in pop_res if it]
 
     combined = []
     seen = set()
     for item in popular_items + mb_items:
         sid = item.get("id")
-        if sid and sid not in seen and not item.get("is_series"):
+        if sid and sid not in seen and not is_excluded_kids_or_serial(item):
             seen.add(sid)
             combined.append(item)
     return combined
 
 async def prewarm_cache():
     loop = asyncio.get_event_loop()
-    for tab in ["all", "movies", "anime", "marvel"]:
+    async def warm_tab(tab):
         try:
             if tab == "marvel":
                 items = await fetch_marvel_catalog()
@@ -196,13 +212,16 @@ async def prewarm_cache():
             logger.info(f"Pre-warmed cache for tab '{tab}': {len(items)} items")
         except Exception as e:
             logger.warning(f"Failed pre-warming tab '{tab}': {e}")
-            logger.warning(f"Failed pre-warming tab '{tab}': {e}")
+
+    await asyncio.gather(*[warm_tab(t) for t in ["all", "movies", "series", "anime", "marvel"]])
 
 @app.on_event("startup")
 async def startup_event():
     get_http_client()
     logger.info("Room 206 Web Server started")
-    asyncio.create_task(prewarm_cache())
+    # Skip heavy background prewarm on Vercel serverless (only run on persistent hosts like Render/local)
+    if not os.environ.get("VERCEL"):
+        asyncio.create_task(prewarm_cache())
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -215,11 +234,11 @@ async def shutdown_event():
 
 @app.get("/api/homepage")
 async def get_homepage(tab: str = "2", page: int = 1):
-    """Fetch featured trending titles from Room 206 catalog (Cached for instantaneous load, movies only)"""
+    """Fetch featured trending titles from Room 206 catalog (Movies, Series & Anime; YouTube kids/serials excluded)"""
     cache_key = f"{tab.lower()}_{page}"
     cached = get_cached_catalog(cache_key)
     if cached is not None:
-        filtered = [it for it in cached if not it.get("is_series")]
+        filtered = [it for it in cached if not is_excluded_kids_or_serial(it)]
         return {"success": True, "count": len(filtered), "items": filtered, "cached": True}
 
     try:
@@ -231,7 +250,7 @@ async def get_homepage(tab: str = "2", page: int = 1):
             loop = asyncio.get_event_loop()
             items = await loop.run_in_executor(None, client.get_homepage, tab, page)
             
-        items = [it for it in items if not it.get("is_series")]
+        items = [it for it in items if not is_excluded_kids_or_serial(it)]
         set_cached_catalog(cache_key, items)
         return {"success": True, "count": len(items), "items": items, "cached": False}
     except Exception as e:
@@ -240,22 +259,29 @@ async def get_homepage(tab: str = "2", page: int = 1):
 
 @app.get("/api/marvel")
 async def get_marvel_movies():
-    """Returns Marvel MCU titles in release order: Latest on top, Iron Man (2008) at the bottom!"""
+    """Returns Marvel MCU movies & series in release order: Latest on top, Iron Man (2008) at the bottom!"""
     cached = get_cached_catalog("marvel_1")
     if cached is not None:
-        filtered = [it for it in cached if not it.get("is_series")]
+        filtered = [it for it in cached if not is_excluded_kids_or_serial(it)]
         return {"success": True, "count": len(filtered), "items": filtered}
     items = await fetch_marvel_catalog()
-    items = [it for it in items if not it.get("is_series")]
+    items = [it for it in items if not is_excluded_kids_or_serial(it)]
     set_cached_catalog("marvel_1", items)
     return {"success": True, "count": len(items), "items": items}
 
 @app.get("/api/search")
 async def search_titles(q: str = Query(..., min_length=1), provider: str = "all", page: int = 1):
-    """Search for movies across MovieBox, Dramachi, and 4KHDHub (TV shows excluded)"""
+    """Search across all integrated movie & anime sources with deduplication and rich metadata"""
     try:
-        items = await aggregator.multi_search(get_http_client(), q, provider=provider)
-        items = [it for it in items if not it.get("is_series")]
+        s_key = f"{q.strip().lower()}::{provider}"
+        now = time.time()
+        if s_key in SEARCH_CACHE and (now - SEARCH_CACHE_TIME.get(s_key, 0) < SEARCH_CACHE_TTL):
+            items = SEARCH_CACHE[s_key]
+        else:
+            items = await aggregator.multi_search(get_http_client(), q, provider=provider)
+            items = [it for it in items if not is_excluded_kids_or_serial(it)]
+            SEARCH_CACHE[s_key] = items
+            SEARCH_CACHE_TIME[s_key] = now
         return {"success": True, "query": q, "provider": provider, "count": len(items), "items": items}
     except Exception as e:
         logger.error(f"Search error: {e}")
@@ -263,10 +289,17 @@ async def search_titles(q: str = Query(..., min_length=1), provider: str = "all"
 
 @app.get("/api/suggest")
 async def get_suggestions(q: str = Query(..., min_length=1), provider: str = "all"):
-    """Search autocomplete suggestions with poster images, title, year, and type (Movies only)"""
+    """Search autocomplete suggestions with poster images, title, year, type, and merged servers"""
     try:
-        items = await aggregator.multi_search(get_http_client(), q, provider=provider)
-        items = [it for it in items if not it.get("is_series")]
+        s_key = f"{q.strip().lower()}::{provider}"
+        now = time.time()
+        if s_key in SEARCH_CACHE and (now - SEARCH_CACHE_TIME.get(s_key, 0) < SEARCH_CACHE_TTL):
+            items = SEARCH_CACHE[s_key]
+        else:
+            items = await aggregator.multi_search(get_http_client(), q, provider=provider)
+            items = [it for it in items if not is_excluded_kids_or_serial(it)]
+            SEARCH_CACHE[s_key] = items
+            SEARCH_CACHE_TIME[s_key] = now
         suggestions = []
         for it in items[:8]:
             suggestions.append({
@@ -275,21 +308,29 @@ async def get_suggestions(q: str = Query(..., min_length=1), provider: str = "al
                 "poster_url": it.get("poster_url", ""),
                 "year": it.get("year", ""),
                 "rating": it.get("rating", "8.5"),
-                "is_series": False,
-                "provider": it.get("provider", "MovieBox")
+                "is_series": bool(it.get("is_series")),
+                "provider": it.get("provider", "MovieBox"),
+                "servers": it.get("servers", []),
+                "genres": it.get("genres", [])
             })
         return {"success": True, "suggestions": suggestions}
     except Exception as e:
         logger.error(f"Suggest error: {e}")
         return {"success": False, "suggestions": []}
 
+EXTERNAL_PREFIXES = ("4khd_", "movierulz_", "animeworld_", "toonstream_", "hianime_", "animerulz_", "animekai_", "deadtoons_", "animelok_")
+
 @app.get("/api/details")
 async def get_details(id: str = Query(...)):
-    """Fetch complete metadata for movie or series (synopsis, cast, seasons, dubs)"""
+    """Fetch complete metadata for movie or series (synopsis, cast, seasons, dubs, and external servers)"""
     try:
         if id.startswith("dramachi_"):
             dramachi = DramachiProvider(get_http_client())
             details = await dramachi.get_details(id)
+            if details:
+                return {"success": True, "details": details}
+        elif id.startswith(EXTERNAL_PREFIXES):
+            details = await fetch_external_page_details_and_servers(get_http_client(), id)
             if details:
                 return {"success": True, "details": details}
         
@@ -302,22 +343,75 @@ async def get_details(id: str = Query(...)):
 @app.get("/api/streams")
 async def get_streams(id: str = Query(...), season: int = 0, episode: int = 0):
     """
-    Get all playable streams (1080p, 720p, 480p, 360p) for a movie or TV episode.
-    Each stream includes a ready-to-play proxy URL that the web player can use.
+    Get all playable streams (1080p, 720p, 480p, 360p) or external embed servers for a movie or episode.
     """
     try:
-        if id.startswith("dramachi_"):
+        if id.startswith("embed::"):
+            embed_url = urllib.parse.unquote(id.split("embed::", 1)[1])
+            return {
+                "success": True,
+                "id": id,
+                "season": season,
+                "episode": episode,
+                "count": 1,
+                "streams": [{
+                    "quality": "HD Embed",
+                    "resolution": 1080,
+                    "url": embed_url,
+                    "proxy_url": embed_url,
+                    "format": "EMBED",
+                    "size_formatted": "Stream Server",
+                    "source": "External Server"
+                }]
+            }
+        elif id.startswith("direct::"):
+            direct_url = urllib.parse.unquote(id.split("direct::", 1)[1])
+            proxied_url = f"/api/stream?url={urllib.parse.quote(direct_url, safe='')}"
+            return {
+                "success": True,
+                "id": id,
+                "season": season,
+                "episode": episode,
+                "count": 1,
+                "streams": [{
+                    "quality": "HD",
+                    "resolution": 1080,
+                    "url": direct_url,
+                    "proxy_url": proxied_url,
+                    "format": "HLS" if ".m3u8" in direct_url.lower() else "MP4",
+                    "size_formatted": "Direct",
+                    "source": "Direct Server"
+                }]
+            }
+        elif id.startswith("dramachi_"):
             dramachi = DramachiProvider(get_http_client())
             raw_streams = await dramachi.get_streams(id, season=season, episode=episode)
+        elif id.startswith(EXTERNAL_PREFIXES):
+            ext_details = await fetch_external_page_details_and_servers(get_http_client(), id)
+            raw_streams = []
+            for srv in (ext_details.get("servers") or []):
+                is_embed = srv.get("format") == "EMBED"
+                raw_streams.append({
+                    "quality": srv.get("quality", "HD"),
+                    "resolution": 1080 if "1080" in str(srv.get("quality")) else 720,
+                    "url": srv["embed_url"],
+                    "format": srv.get("format", "EMBED"),
+                    "size_formatted": srv.get("server_name", "Server"),
+                    "source": srv.get("server_name", "External"),
+                    "direct_only": is_embed
+                })
         else:
             raw_streams = client.get_streams(id, season=season, episode=episode)
         
         streams = []
         for s in raw_streams:
             stream_url = s["url"]
-            proxied_url = f"/api/stream?url={urllib.parse.quote(stream_url, safe='')}"
-            if s.get("sign_cookie"):
-                proxied_url += f"&cookie={urllib.parse.quote(s['sign_cookie'], safe='')}"
+            if s.get("format") == "EMBED" or s.get("direct_only"):
+                proxied_url = stream_url
+            else:
+                proxied_url = f"/api/stream?url={urllib.parse.quote(stream_url, safe='')}"
+                if s.get("sign_cookie"):
+                    proxied_url += f"&cookie={urllib.parse.quote(s['sign_cookie'], safe='')}"
             streams.append({
                 **s,
                 "proxy_url": proxied_url

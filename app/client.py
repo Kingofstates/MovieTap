@@ -104,6 +104,27 @@ def random_spoofed_ip() -> str:
     ]
     return f"{random.choice(prefixes)}.{random.randint(1, 254)}.{random.randint(1, 254)}"
 
+EXCLUDED_KIDS_SERIAL_KEYWORDS = (
+    "cocomelon", "peppa pig", "chuchu tv", "chuchutv", "baby shark", "little baby bum",
+    "pinkfong", "blippi", "diana and roma", "vlad and niki", "super simple songs",
+    "dave and ava", "paw patrol", "masha and the bear", "nursery rhymes", "kids tv",
+    "preschool", "toddler", "yt kids", "youtube kids",
+    "daily soap", "saas bahu", "star plus", "colors tv", "zee tv", "sony sab",
+    "anupama", "yeh rishta", "kundali bhagya", "kumkum bhagya", "taarak mehta",
+    "tmkoc", "bigg boss", "big boss", "tv serial"
+)
+
+def is_excluded_kids_or_serial(item: dict) -> bool:
+    """Filter out YouTube toddler/kids shows and daily TV soap serials, while keeping Movies, Web Series, and Anime."""
+    if not item:
+        return True
+    text = " ".join([
+        str(item.get("title") or ""),
+        str(item.get("raw_title") or ""),
+        " ".join(item.get("genres") or []) if isinstance(item.get("genres"), list) else str(item.get("genres") or "")
+    ]).lower()
+    return any(kw in text for kw in EXCLUDED_KIDS_SERIAL_KEYWORDS)
+
 def generate_client_info_and_ua() -> Tuple[str, dict]:
     android_versions = [
         ("9", "PQ3A.190605.03081104"),
@@ -329,7 +350,7 @@ class MovieBoxClient:
             return self._request("POST", path, body)
 
     def search(self, query: str, page: int = 1) -> List[dict]:
-        """Search MovieBox for movie titles matching keyword (TV shows filtered out)"""
+        """Search MovieBox for movies, series, and anime (excluding YouTube kids/TV serials)"""
         items = []
         seen = set()
         pages_to_fetch = [page, page + 1, page + 2] if page == 1 else [page]
@@ -337,8 +358,7 @@ class MovieBoxClient:
             payload = {
                 "keyword": query,
                 "page": p,
-                "perPage": 15,
-                "subjectType": 1  # 1 = Movies only
+                "perPage": 15
             }
             try:
                 res = self.post("/wefeed-mobile-bff/subject-api/search/v2", payload)
@@ -348,7 +368,7 @@ class MovieBoxClient:
                         if sid and sid not in seen:
                             seen.add(sid)
                             formatted = self._format_catalog_item(s)
-                            if not formatted.get("is_series"):
+                            if not is_excluded_kids_or_serial(formatted):
                                 items.append(formatted)
             except Exception as e:
                 logger.warning(f"MovieBox search page {p} error: {e}")
@@ -360,22 +380,24 @@ class MovieBoxClient:
         return [item["title"] for item in items[:8]]
 
     def get_homepage(self, tab_id: str = "all", page: int = 1) -> List[dict]:
-        """Fetch rich movies catalog (TV shows completely excluded)"""
+        """Fetch rich catalog (Movies, TV/Web Series, and Anime; excluding YouTube kids/serials)"""
         items = []
         seen = set()
         tab_str = str(tab_id or "all").lower().strip()
         tab_map = {
-            "all": ["2", "1", "6"],
-            "home": ["2", "1", "6"],
+            "all": ["2", "5", "1", "6"],
+            "home": ["2", "5", "1", "6"],
             "movies": ["2"],
             "movie": ["2"],
+            "series": ["5"],
+            "tv": ["5"],
             "anime": ["3"],
             "animes": ["3"],
             "animation": ["3"],
-            "trending": ["6", "1", "2"],
-            "popular": ["7", "2"]
+            "trending": ["6", "1", "2", "5"],
+            "popular": ["7", "2", "5"]
         }
-        tabs_to_fetch = tab_map.get(tab_str, [tab_str] if tab_str.isdigit() else ["2", "1", "6"])
+        tabs_to_fetch = tab_map.get(tab_str, [tab_str] if tab_str.isdigit() else ["2", "5", "1", "6"])
         
         for tid in tabs_to_fetch:
             try:
@@ -391,7 +413,7 @@ class MovieBoxClient:
                             if sid and sid not in seen:
                                 seen.add(sid)
                                 formatted = self._format_catalog_item(s)
-                                if not formatted.get("is_series"):
+                                if not is_excluded_kids_or_serial(formatted):
                                     items.append(formatted)
                     custom = g.get("customData") or {}
                     for c in custom.get("items") or []:
@@ -401,7 +423,7 @@ class MovieBoxClient:
                             if sid and sid not in seen:
                                 seen.add(sid)
                                 formatted = self._format_catalog_item(s)
-                                if not formatted.get("is_series"):
+                                if not is_excluded_kids_or_serial(formatted):
                                     items.append(formatted)
                     for s in g.get("subjects") or []:
                         if s:
@@ -409,7 +431,7 @@ class MovieBoxClient:
                             if sid and sid not in seen:
                                 seen.add(sid)
                                 formatted = self._format_catalog_item(s)
-                                if not formatted.get("is_series"):
+                                if not is_excluded_kids_or_serial(formatted):
                                     items.append(formatted)
             except Exception as e:
                 logger.warning(f"Error fetching tab {tid}: {e}")
@@ -792,6 +814,7 @@ class MovieBoxClient:
             "year": (s.get("releaseDate") or s.get("year") or "")[:4],
             "duration": s.get("duration") or "",
             "genres": [g.strip() for g in (s.get("genre") or "").split(",") if g.strip()] if isinstance(s.get("genre"), str) else [],
+            "description": s.get("description") or s.get("intro") or "",
             "rating": rating_str,
             "poster_url": cover_url
         }

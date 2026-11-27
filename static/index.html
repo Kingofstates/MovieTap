@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0a0e17">
-  <title>Room 206 - Watch Movies & Anime</title>
+  <title>Room 206 - Watch Movies, Series & Anime</title>
   <!-- Aesthetic MT Favicon -->
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="alternate icon" type="image/png" href="/static/favicon.png">
@@ -43,6 +43,7 @@
         <div class="hero-nav-buttons" id="heroNavButtons">
           <button class="hero-pill-btn active" data-tab="home"><i class="fa-solid fa-house"></i> Home</button>
           <button class="hero-pill-btn" data-tab="movies"><i class="fa-solid fa-film"></i> Movies</button>
+          <button class="hero-pill-btn" data-tab="series"><i class="fa-solid fa-tv"></i> TV Series</button>
           <button class="hero-pill-btn" data-tab="anime"><i class="fa-solid fa-dragon"></i> Anime</button>
           <button class="hero-pill-btn" data-tab="watchlist"><i class="fa-solid fa-bookmark"></i> Watchlist (<span id="heroWatchlistCount">0</span>)</button>
         </div>
@@ -88,6 +89,7 @@
           <div class="section-actions">
             <button class="pill-btn active" data-filter="all">All</button>
             <button class="pill-btn" data-filter="movie">Movies</button>
+            <button class="pill-btn" data-filter="series">TV Shows</button>
             <button class="pill-btn" data-filter="anime">Anime</button>
             <button class="pill-btn" data-filter="telugu">Telugu Dubs</button>
           </div>
@@ -196,6 +198,16 @@
         </div>
       </div>
 
+      <!-- Select Server Section (Multi-Provider Merged Servers: Server 1, Server 2, etc.) -->
+      <div class="modal-language-section" id="modalServerSection" style="display: none;">
+        <div class="section-title-row">
+          <h3><i class="fa-solid fa-server"></i> Select Server</h3>
+          <span class="badge-count" id="serversCount">1 Server</span>
+        </div>
+        <p class="section-subtitle">Multiple streaming servers found across sources — switch server if one is slow:</p>
+        <div class="language-chips-grid" id="modalServersGrid"></div>
+      </div>
+
       <!-- Disney+ / Hotstar Style Available Audio Languages Section (Default Telugu) -->
       <div class="modal-language-section" id="modalAudioSection">
         <div class="section-title-row">
@@ -204,6 +216,18 @@
         </div>
         <p class="section-subtitle">Select an audio track below to switch dubbing language (Telugu prioritized):</p>
         <div class="language-chips-grid" id="modalAudioChipsGrid"></div>
+      </div>
+
+      <!-- TV Series Season & Episode Selector (Shown for TV & Anime Series) -->
+      <div class="modal-series-section" id="modalSeriesSection" style="display: none;">
+        <div class="series-section-header">
+          <h3><i class="fa-solid fa-list"></i> Select Season & Episode</h3>
+          <div class="season-selector-wrapper">
+            <label for="seasonSelect">Season:</label>
+            <select id="seasonSelect" class="season-select"></select>
+          </div>
+        </div>
+        <div class="episode-grid" id="episodeGrid"></div>
       </div>
 
 
@@ -282,6 +306,9 @@
       
       <!-- HTML5 Video Element -->
       <video id="videoElement" class="video-element" playsinline crossorigin="anonymous" preload="auto"></video>
+
+      <!-- External Embed Server Iframe (Used for WatchAnimeWorld/Toonstream/5MovieRulz embed servers) -->
+      <iframe id="embedPlayerFrame" class="embed-player-frame" allowfullscreen allow="autoplay; fullscreen; encrypted-media" referrerpolicy="no-referrer" style="display: none;"></iframe>
       
       <!-- Subtitle Display Overlay (custom high-clarity typography; duplicate native subtitle suppressed) -->
       <div class="custom-subtitle-overlay" id="subtitleOverlay"></div>
@@ -391,6 +418,10 @@
           </div>
 
           <div class="controls-right">
+            <!-- Next Episode Button (Series only) -->
+            <button class="ctrl-btn next-ep-btn" id="btnNextEpisode" style="display: none;" title="Next Episode">
+              <i class="fa-solid fa-forward-step"></i> <span>Next Ep</span>
+            </button>
 
             <!-- Audio & Subtitles Combined Button (Disney+ / Hotstar style) -->
             <button class="ctrl-btn hotstar-audio-btn" id="btnAudioSubtitles" title="Audio & Subtitles (A)">

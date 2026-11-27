@@ -41,8 +41,10 @@ const state = {
   activeStream: null,
   currentCaptions: [],
   activeCaption: null,
-  watchHistory: (JSON.parse(localStorage.getItem('room206_history') || localStorage.getItem('movietap_history') || localStorage.getItem('moviebox_history') || '[]')).filter(i => !i.is_series),
-  watchlist: (JSON.parse(localStorage.getItem('room206_watchlist') || localStorage.getItem('movietap_watchlist') || localStorage.getItem('moviebox_watchlist') || '[]')).filter(i => !i.is_series),
+  watchHistory: JSON.parse(localStorage.getItem('room206_history') || localStorage.getItem('movietap_history') || localStorage.getItem('moviebox_history') || '[]'),
+  watchlist: JSON.parse(localStorage.getItem('room206_watchlist') || localStorage.getItem('movietap_watchlist') || localStorage.getItem('moviebox_watchlist') || '[]'),
+  itemServersMap: {},
+  activeServer: null,
   searchTimeout: null,
   controlsTimeout: null,
   wallpaperIndex: 0,
@@ -116,6 +118,11 @@ const DOM = {
   modalDownloadBtn: document.getElementById('modalDownloadBtn'),
   modalWatchlistBtn: document.getElementById('modalWatchlistBtn'),
 
+  // Server Selector in Modal
+  modalServerSection: document.getElementById('modalServerSection'),
+  modalServersGrid: document.getElementById('modalServersGrid'),
+  serversCount: document.getElementById('serversCount'),
+
   // Audio Languages in Modal
   modalAudioSection: document.getElementById('modalAudioSection'),
   modalAudioChipsGrid: document.getElementById('modalAudioChipsGrid'),
@@ -148,6 +155,7 @@ const DOM = {
   playerModal: document.getElementById('playerModal'),
   playerContainer: document.getElementById('playerContainer'),
   videoElement: document.getElementById('videoElement'),
+  embedPlayerFrame: document.getElementById('embedPlayerFrame'),
   subtitleOverlay: document.getElementById('subtitleOverlay'),
   playerCloseBtn: document.getElementById('playerCloseBtn'),
   playerMediaTitle: document.getElementById('playerMediaTitle'),
@@ -579,17 +587,22 @@ function handleNavigation(tab, shouldScrollToCatalog = false) {
 
   if (tab === 'home') {
     state.activeFilter = 'all';
-    if (DOM.catalogHeaderTitle) DOM.catalogHeaderTitle.innerHTML = '<i class="fa-solid fa-fire"></i> Trending & Popular Movies';
+    if (DOM.catalogHeaderTitle) DOM.catalogHeaderTitle.innerHTML = '<i class="fa-solid fa-fire"></i> Trending & Popular Titles';
     document.querySelectorAll('#catalogSection .pill-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-filter') === 'all'));
     loadTab('all', shouldScrollToCatalog);
-  } else if (tab === 'movies' || tab === 'series') {
+  } else if (tab === 'movies') {
     state.activeFilter = 'movie';
     if (DOM.catalogHeaderTitle) DOM.catalogHeaderTitle.innerHTML = '<i class="fa-solid fa-film"></i> Movies (Feature Films)';
     document.querySelectorAll('#catalogSection .pill-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-filter') === 'movie'));
     loadTab('movies', shouldScrollToCatalog);
+  } else if (tab === 'series') {
+    state.activeFilter = 'series';
+    if (DOM.catalogHeaderTitle) DOM.catalogHeaderTitle.innerHTML = '<i class="fa-solid fa-tv"></i> TV & Web Series';
+    document.querySelectorAll('#catalogSection .pill-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-filter') === 'series'));
+    loadTab('series', shouldScrollToCatalog);
   } else if (tab === 'anime') {
     state.activeFilter = 'anime';
-    if (DOM.catalogHeaderTitle) DOM.catalogHeaderTitle.innerHTML = '<i class="fa-solid fa-dragon"></i> Anime Movies';
+    if (DOM.catalogHeaderTitle) DOM.catalogHeaderTitle.innerHTML = '<i class="fa-solid fa-dragon"></i> Anime Series & Movies';
     document.querySelectorAll('#catalogSection .pill-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-filter') === 'anime'));
     loadTab('anime', shouldScrollToCatalog);
   } else if (tab === 'watchlist') {
@@ -658,11 +671,13 @@ async function loadTab(tabId = 'all', shouldScroll = false) {
 
 function filterAndRenderCatalog() {
   if (state.isLoadingCatalog) return;
-  let filtered = (state.catalogItems || []).filter(i => !i.is_series);
+  let filtered = state.catalogItems || [];
   if (state.activeFilter === 'movie') {
     filtered = filtered.filter(i => !i.is_series);
+  } else if (state.activeFilter === 'series') {
+    filtered = filtered.filter(i => i.is_series);
   } else if (state.activeFilter === 'anime') {
-    filtered = filtered.filter(i => !i.is_series);
+    // anime tab items
   } else if (state.activeFilter === 'telugu') {
     filtered = filtered.filter(i => 
       (i.raw_title && i.raw_title.toLowerCase().includes('telugu')) ||
@@ -683,11 +698,17 @@ function renderGrid(container, items) {
     return;
   }
 
+  items.forEach(item => {
+    if (item.servers && item.servers.length > 0) {
+      state.itemServersMap[item.id] = item.servers;
+    }
+  });
+
   container.innerHTML = items.map(item => `
     <div class="media-card" data-id="${item.id}">
       <div class="poster-wrapper">
         <img class="poster-img" src="${item.poster_url || '/static/placeholder.jpg'}" alt="${escapeHtml(item.title)}" loading="lazy" onerror="this.src='https://placehold.co/300x450/151a27/9da8b6?text=No+Poster'">
-        <span class="card-type-badge">MOVIE</span>
+        <span class="card-type-badge">${item.is_series ? 'SERIES' : 'MOVIE'}</span>
         ${item.rating ? `<span class="card-rating"><i class="fa-solid fa-star"></i> ${item.rating}</span>` : ''}
         <div class="card-play-overlay">
           <div class="card-play-btn"><i class="fa-solid fa-play"></i></div>
@@ -738,13 +759,18 @@ function handleSearchInput() {
 }
 
 function renderRichSuggestions(suggestions) {
+  suggestions.forEach(s => {
+    if (s.servers && s.servers.length > 0) {
+      state.itemServersMap[s.id] = s.servers;
+    }
+  });
   DOM.suggestionsDropdown.innerHTML = suggestions.map(s => `
     <div class="suggestion-card" data-id="${s.id}">
       <img class="suggest-thumb" src="${s.poster_url || '/static/placeholder.jpg'}" alt="${escapeHtml(s.title)}" onerror="this.src='https://placehold.co/100x150/151a27/9da8b6?text=Thumb'">
       <div class="suggest-info">
         <div class="suggest-title">${escapeHtml(s.title)}</div>
         <div class="suggest-meta">
-          <span>Movie</span>
+          <span>${s.is_series ? 'TV Series' : 'Movie'}</span>
           ${s.year ? `<span>• ${s.year}</span>` : ''}
           ${s.rating ? `<span>• <i class="fa-solid fa-star" style="color:#f5c518;font-size:0.7rem;"></i> ${s.rating}</span>` : ''}
         </div>
@@ -812,7 +838,7 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
     state.selectedEpisode = 1;
 
     DOM.modalTitle.textContent = details.title;
-    DOM.modalType.textContent = 'MOVIE';
+    DOM.modalType.textContent = details.is_series ? 'TV SERIES' : 'MOVIE';
     if (DOM.modalProvider) DOM.modalProvider.textContent = details.provider || 'ROOM 206';
     DOM.modalRating.innerHTML = `<i class="fa-solid fa-star"></i> ${details.rating || '8.5'}`;
     DOM.modalYear.textContent = details.year || '';
@@ -844,8 +870,34 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
       ? '<i class="fa-solid fa-bookmark"></i> In Watchlist'
       : '<i class="fa-regular fa-bookmark"></i> Add to Watchlist';
 
+    // Multi-Server Selector (Merged servers across sites + internal page servers like MultiCloud/Abyss)
+    const mergedServers = state.itemServersMap[subjectId] || [];
+    const internalServers = details.servers || [];
+    const combinedServers = [];
+    const seenSrvIds = new Set();
+    [...mergedServers, ...internalServers].forEach((srv) => {
+      if (srv && srv.id && !seenSrvIds.has(srv.id)) {
+        seenSrvIds.add(srv.id);
+        combinedServers.push({
+          ...srv,
+          server_label: `Server ${combinedServers.length + 1}`
+        });
+      }
+    });
+    renderModalServers(combinedServers, subjectId);
+
+    // TV / Anime Series Season & Episode Selector
     if (DOM.modalSeriesSection) {
-      DOM.modalSeriesSection.style.display = 'none';
+      if (details.is_series && details.seasons && details.seasons.length > 0) {
+        DOM.modalSeriesSection.style.display = 'block';
+        DOM.seasonSelect.innerHTML = details.seasons.map(s => `
+          <option value="${s.season}">Season ${s.season}</option>
+        `).join('');
+        state.selectedSeason = details.seasons[0].season;
+        renderEpisodesForSeason(state.selectedSeason);
+      } else {
+        DOM.modalSeriesSection.style.display = 'none';
+      }
     }
 
     // Audio Dubs (Prioritize Telugu!)
@@ -869,15 +921,14 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
     renderAudioLanguageChips(dubs, activeDub.id);
     updateModalPlayButton(activeDub.language);
 
+    const sNum = details.is_series ? state.selectedSeason : 0;
+    const epNum = details.is_series ? state.selectedEpisode : 0;
+
     // Preview stream qualities and subtitles
-    await previewStreamsAndSubtitles(
-      activeDub.id,
-      0,
-      0
-    );
+    await previewStreamsAndSubtitles(activeDub.id, sNum, epNum);
 
     if (autoPlay) {
-      startPlayback(details, state.activeDub, 0, 0);
+      startPlayback(details, state.activeDub, sNum, epNum);
     }
 
   } catch (err) {
@@ -885,6 +936,51 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
     DOM.modalTitle.textContent = "Error Loading Details";
     DOM.modalDescription.textContent = err.message;
   }
+}
+
+function renderModalServers(servers, activeId) {
+  if (!DOM.modalServerSection || !DOM.modalServersGrid) return;
+  if (!servers || servers.length <= 1) {
+    DOM.modalServerSection.style.display = 'none';
+    state.activeServer = servers && servers[0] ? servers[0] : null;
+    return;
+  }
+
+  DOM.modalServerSection.style.display = 'block';
+  DOM.serversCount.textContent = `${servers.length} Servers`;
+  if (!state.activeServer || !servers.some(s => String(s.id) === String(state.activeServer.id))) {
+    state.activeServer = servers.find(s => String(s.id) === String(activeId)) || servers[0];
+  }
+
+  DOM.modalServersGrid.innerHTML = servers.map(srv => {
+    const isActive = state.activeServer && String(srv.id) === String(state.activeServer.id);
+    const subTag = srv.server_name || srv.provider || '';
+    return `
+      <button class="lang-chip ${isActive ? 'active' : ''}" data-server-id="${escapeHtml(srv.id)}">
+        <i class="fa-solid fa-server"></i>
+        <span>${escapeHtml(srv.server_label)}</span>
+        ${subTag ? `<small style="opacity:0.75;margin-left:4px;">(${escapeHtml(subTag)})</small>` : ''}
+      </button>
+    `;
+  }).join('');
+
+  DOM.modalServersGrid.querySelectorAll('.lang-chip').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const srvId = btn.getAttribute('data-server-id');
+      const chosen = servers.find(s => String(s.id) === String(srvId));
+      if (!chosen) return;
+      state.activeServer = chosen;
+      renderModalServers(servers, chosen.id);
+      showToast(`Switched to ${chosen.server_label} (${chosen.server_name || chosen.provider})`);
+
+      if (String(srvId).startsWith('embed::') || String(srvId).startsWith('direct::')) {
+        await previewStreamsAndSubtitles(srvId, 0, 0);
+        state.activeDub = { id: srvId, language: state.activeDub ? state.activeDub.language : 'Original Audio' };
+      } else {
+        openDetails(srvId, false);
+      }
+    });
+  });
 }
 
 function renderAudioLanguageChips(dubs, activeDubId) {
@@ -1181,9 +1277,12 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
   state.activeDub = activeDub;
 
   DOM.playerMediaTitle.textContent = media.title;
-  const subTitleStr = media.year ? `Feature Film • ${media.year}` : 'Feature Film';
-  if (DOM.btnNextEpisode) {
-    DOM.btnNextEpisode.style.display = 'none';
+  let subTitleStr = media.year ? `Feature Film • ${media.year}` : 'Feature Film';
+  if (media.is_series && episode > 0) {
+    subTitleStr = `Season ${season} • Episode ${episode}`;
+    if (DOM.btnNextEpisode) DOM.btnNextEpisode.style.display = 'flex';
+  } else {
+    if (DOM.btnNextEpisode) DOM.btnNextEpisode.style.display = 'none';
   }
   DOM.playerMediaSubtitle.textContent = subTitleStr;
 
@@ -1200,7 +1299,9 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
   populateAudioDrawer(dubs, activeDub.id);
 
   try {
-    const res = await fetch(`/api/streams?id=${activeDub.id}&season=0&episode=0`);
+    const sNum = media.is_series ? season : 0;
+    const epNum = media.is_series ? episode : 0;
+    const res = await fetch(`/api/streams?id=${activeDub.id}&season=${sNum}&episode=${epNum}`);
     const data = await res.json();
     if (!data.success || data.streams.length === 0) {
       throw new Error(`No streams available for "${activeDub.language}". Try another audio track.`);
@@ -1285,6 +1386,27 @@ function playStream(streamUrl, startTime = 0) {
   }
   DOM.subtitleOverlay.textContent = '';
   clearTimeout(state.playbackStallTimeout);
+
+  const isEmbed = state.activeStream && state.activeStream.format === 'EMBED';
+  if (isEmbed && DOM.embedPlayerFrame) {
+    DOM.videoElement.pause();
+    DOM.videoElement.style.display = 'none';
+    if (DOM.playerScreenOverlay) DOM.playerScreenOverlay.style.display = 'none';
+    if (DOM.playerControlsBar) DOM.playerControlsBar.style.display = 'none';
+    DOM.playerSpinner.classList.remove('visible');
+    DOM.playerBigPlayBtn.classList.remove('visible');
+    DOM.embedPlayerFrame.style.display = 'block';
+    DOM.embedPlayerFrame.src = streamUrl;
+    return;
+  }
+
+  if (DOM.embedPlayerFrame) {
+    DOM.embedPlayerFrame.style.display = 'none';
+    DOM.embedPlayerFrame.src = 'about:blank';
+  }
+  DOM.videoElement.style.display = 'block';
+  if (DOM.playerScreenOverlay) DOM.playerScreenOverlay.style.display = 'flex';
+  if (DOM.playerControlsBar) DOM.playerControlsBar.style.display = '';
 
   const isDash = streamUrl.toLowerCase().includes('.mpd') || 
     (state.activeStream && (
@@ -1629,6 +1751,13 @@ function closePlayer(fromPopState = false) {
   DOM.videoElement.pause();
   DOM.videoElement.removeAttribute('src');
   DOM.videoElement.load();
+  if (DOM.embedPlayerFrame) {
+    DOM.embedPlayerFrame.src = 'about:blank';
+    DOM.embedPlayerFrame.style.display = 'none';
+  }
+  DOM.videoElement.style.display = 'block';
+  if (DOM.playerScreenOverlay) DOM.playerScreenOverlay.style.display = 'flex';
+  if (DOM.playerControlsBar) DOM.playerControlsBar.style.display = '';
   DOM.subtitleOverlay.textContent = '';
   DOM.playerModal.classList.remove('active');
   DOM.detailsModal.classList.remove('active');
@@ -1893,7 +2022,19 @@ function saveCurrentProgress() {
 
 function handleVideoEnded() {
   saveCurrentProgress();
-  showToast("Movie completed!");
+  if (state.currentDetails && state.currentDetails.is_series) {
+    playNextEpisode();
+  } else {
+    showToast("Movie completed!");
+  }
+}
+
+function playNextEpisode() {
+  if (!state.currentDetails || !state.currentDetails.is_series) return;
+  const nextEp = state.selectedEpisode + 1;
+  state.selectedEpisode = nextEp;
+  showToast(`Playing Episode ${nextEp}...`);
+  startPlayback(state.currentDetails, state.activeDub, state.selectedSeason, nextEp);
 }
 
 function toggleMute() {

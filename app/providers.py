@@ -1,13 +1,20 @@
 """
-Room 206 - Multi-Provider Aggregator
+Room 206 - Multi-Provider Aggregator & Server Merger
 Integrates:
-1. MovieBox (Primary high-speed HD/4K multi-dub engine with Telugu/Hindi/English)
-2. Dramachi (Asian dramas, anime, and movies via nodeobjects API)
-3. 4KHDHub (4K/UHD releases via 4khdhub.one)
-4. AnimeWorld India (Anime in Hindi, Telugu, Tamil, and English via watchanimeworld.one)
-5. HiAnime (International Anime sub/dub via hianime.biz.pl)
+1. MovieBox (Primary high-speed HD/4K multi-dub engine)
+2. Dramachi (Asian dramas, anime, and movies)
+3. 4KHDHub (4K/UHD releases)
+4. 5MovieRulz (Telugu, Hindi, Tamil, Malayalam & Hollywood movies)
+5. AnimeWorld India (watchanimeworld.one - Multi-server Hindi/Telugu/Tamil/English anime)
+6. Toonstream (toonstream.love - Anime & classic series/movies)
+7. HiAnime / Aniwatch (hianime.biz.pl)
+8. Animerulz (animerulz.com.in)
+9. AnimeKai (animekai.to)
+10. Dead Toons India (deadtoons.co)
+11. Animelok / AnimeCat / AnimeFrenzy / AnimeDubPro / Anix
 """
 
+import re
 import asyncio
 import logging
 import urllib.parse
@@ -15,9 +22,38 @@ from typing import List, Dict, Any, Optional
 import httpx
 from bs4 import BeautifulSoup
 
-from app.client import MovieBoxClient, clean_title
+from app.client import MovieBoxClient, clean_title, is_excluded_kids_or_serial
 
 logger = logging.getLogger("room206.providers")
+
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def normalize_merge_key(title: str) -> str:
+    """Normalize title for deduplicating same-name movies/series across multiple websites."""
+    t = clean_title(title or "").lower()
+    t = re.sub(r"\b(19|20)\d{2}\b", "", t)
+    t = re.sub(r"\b(hindi|telugu|tamil|english|malayalam|kannada|dubbed|subbed|4k|1080p|720p|480p|hdrip|web-dl|bluray|full movie)\b", "", t)
+    return re.sub(r"[^a-z0-9]", "", t)
+
+
+def extract_year_from_text(text: str, default: str = "") -> str:
+    for word in re.findall(r"\b(19[5-9]\d|20[0-3]\d)\b", text or ""):
+        return word
+    return default
+
+
+def detect_language_tag(text: str) -> str:
+    low = (text or "").lower()
+    langs = [lang.title() for lang in ("telugu", "hindi", "tamil", "english", "malayalam", "kannada", "japanese", "korean") if lang in low]
+    if len(langs) > 1:
+        return "Multi Audio"
+    return langs[0] if langs else ""
+
 
 # ----------------- Dramachi Provider -----------------
 class DramachiProvider:
@@ -30,7 +66,7 @@ class DramachiProvider:
     async def search(self, query: str, page: int = 1) -> List[dict]:
         try:
             url = f"{self.BASE_URL}?interface=search&q={urllib.parse.quote(query)}&filter=all&page={page}"
-            res = await self.http_client.get(url, timeout=7.0)
+            res = await self.http_client.get(url, timeout=4.0)
             if res.status_code != 200:
                 return []
             data = res.json()
@@ -42,7 +78,7 @@ class DramachiProvider:
                 is_series = (item.get("content") or "").lower() in ["series", "tv", "drama"]
                 title_id = str(item.get("id") or "")
                 raw_title = item.get("title") or item.get("common_title") or "Unknown"
-                results.append({
+                formatted = {
                     "id": f"dramachi_{title_id}",
                     "title": clean_title(raw_title),
                     "raw_title": raw_title,
@@ -52,27 +88,31 @@ class DramachiProvider:
                     "rating": "8.0",
                     "duration": "",
                     "genres": ["Drama", item.get("category") or "Cinema"],
+                    "description": item.get("storyline") or "",
+                    "language_tag": detect_language_tag(raw_title),
                     "provider": "Dramachi"
-                })
+                }
+                if not is_excluded_kids_or_serial(formatted):
+                    results.append(formatted)
             return results
         except Exception as e:
-            logger.warning(f"Dramachi search failed: {e}")
+            logger.debug(f"Dramachi search skipped: {e}")
             return []
 
     async def get_details(self, title_id: str) -> Optional[dict]:
         try:
             clean_id = title_id.replace("dramachi_", "")
             url = f"{self.BASE_URL}?interface=title_v2&id={clean_id}"
-            res = await self.http_client.get(url, timeout=7.0)
+            res = await self.http_client.get(url, timeout=6.0)
             if res.status_code != 200:
                 return None
             data = res.json()
             albums = data.get("album") or []
             album = albums[0] if isinstance(albums, list) and albums else (albums if isinstance(albums, dict) else {})
-            
+
             thumb = album.get("thumb") or ""
             poster_url = f"{self.IMAGE_CDN}{thumb}" if thumb else ""
-            
+
             seasons_data = data.get("seasons") or {}
             dubs = []
             if isinstance(seasons_data, dict):
@@ -88,7 +128,7 @@ class DramachiProvider:
                             "title": v_name,
                             "is_current": len(dubs) == 0
                         })
-            
+
             if not dubs:
                 dubs.append({
                     "id": f"dramachi_{clean_id}",
@@ -138,9 +178,9 @@ class DramachiProvider:
         try:
             clean_id = target_id.replace("dramachi_", "")
             title_id, rip = clean_id.split("::") if "::" in clean_id else (clean_id, "hd Rip")
-            
+
             ep_url = f"{self.BASE_URL}?interface=eplist&season={urllib.parse.quote(rip)}&id={title_id}"
-            ep_res = await self.http_client.get(ep_url, timeout=7.0)
+            ep_res = await self.http_client.get(ep_url, timeout=6.0)
             if ep_res.status_code != 200:
                 return []
             ep_data = ep_res.json()
@@ -158,7 +198,7 @@ class DramachiProvider:
                 return []
 
             file_url = f"{self.BASE_URL}?interface=getFile&fid={fid}&findex={disk}"
-            file_res = await self.http_client.get(file_url, timeout=7.0)
+            file_res = await self.http_client.get(file_url, timeout=6.0)
             if file_res.status_code != 200:
                 return []
             f_data = file_res.json()
@@ -188,225 +228,242 @@ class DramachiProvider:
             return []
 
 
-# ----------------- 4KHDHub Provider -----------------
-class FourKHdHubProvider:
-    BASE_URL = "https://4khdhub.one/"
+# ----------------- Generic WordPress / Anime / Movie Scraper -----------------
+class GenericWebScraper:
+    """
+    Reusable async scraper for WordPress/Torofilm/Dooplay/Anime sites:
+    4KHDHub, 5MovieRulz, WatchAnimeWorld, Toonstream, Animerulz, DeadToons, Animelok, AnimeCat, AnimeFrenzy, etc.
+    Extracts rich metadata (genres, year, language, series flag) AND all embedded stream servers!
+    """
 
-    def __init__(self, http_client: httpx.AsyncClient):
+    def __init__(
+        self,
+        http_client: httpx.AsyncClient,
+        prefix: str,
+        provider_name: str,
+        base_urls: List[str],
+        search_path: str = "?s={q}",
+        default_genres: Optional[List[str]] = None,
+        is_anime: bool = False,
+    ):
         self.http_client = http_client
+        self.prefix = prefix
+        self.provider_name = provider_name
+        self.base_urls = base_urls
+        self.search_path = search_path
+        self.default_genres = default_genres or ["Cinema"]
+        self.is_anime = is_anime
 
     async def search(self, query: str) -> List[dict]:
-        try:
-            url = f"{self.BASE_URL}?s={urllib.parse.quote(query)}"
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
-            res = await self.http_client.get(url, headers=headers, timeout=6.0)
-            if res.status_code != 200:
-                return []
-            soup = BeautifulSoup(res.text, "html.parser")
-            results = []
-            for article in soup.select("article"):
-                a_tag = article.select_one("h2 a, h3 a, a")
-                if not a_tag:
+        for base in self.base_urls:
+            try:
+                url = f"{base.rstrip('/')}/{self.search_path.format(q=urllib.parse.quote(query)).lstrip('/')}"
+                res = await self.http_client.get(url, headers=BROWSER_HEADERS, timeout=4.0, follow_redirects=True)
+                if res.status_code != 200:
                     continue
-                href = a_tag.get("href") or ""
-                title = a_tag.get_text(strip=True)
-                if not href or not title:
-                    continue
-                
-                img_tag = article.select_one("img")
-                poster = img_tag.get("src") or "" if img_tag else ""
-                
-                is_series = "season" in title.lower() or "s0" in title.lower() or "series" in title.lower()
-                year = ""
-                for word in title.split():
-                    if word.isdigit() and 1900 <= int(word) <= 2030:
-                        year = word
-                        break
-                
-                results.append({
-                    "id": f"4khd_{urllib.parse.quote(href, safe='')}",
-                    "title": clean_title(title),
-                    "raw_title": title,
-                    "poster_url": poster,
-                    "is_series": is_series,
-                    "year": year,
-                    "rating": "8.5",
-                    "duration": "",
-                    "genres": ["4K Ultra HD", "Cinema"],
-                    "provider": "4KHDHub"
-                })
-            return results
-        except Exception as e:
-            logger.warning(f"4KHDHub search error: {e}")
-            return []
+                soup = BeautifulSoup(res.text, "html.parser")
+                results = []
+                cards = soup.select("article, .post-item, .bsx, .animposx, .flw-item, .ml-item, .boxed, .result-item")
+                for card in cards[:18]:
+                    a_tag = card.select_one("h2 a, h3 a, .film-name a, a")
+                    if not a_tag:
+                        continue
+                    href = a_tag.get("href") or ""
+                    if href.startswith("/"):
+                        href = base.rstrip("/") + href
+                    title_elem = card.select_one(".tt, h2, h3, .title, .entry-title, .film-name a") or a_tag
+                    title = title_elem.get_text(strip=True) if title_elem else ""
+                    if not href or not title or len(title) < 2:
+                        continue
+
+                    img_tag = card.select_one("img")
+                    poster = ""
+                    if img_tag:
+                        poster = img_tag.get("data-src") or img_tag.get("data-lazy-src") or img_tag.get("src") or ""
+                        if poster.startswith("//"):
+                            poster = "https:" + poster
+                        elif poster.startswith("/"):
+                            poster = base.rstrip("/") + poster
+
+                    genre_els = card.select(".genres a, .genre, .cat-links a, .mta")
+                    genres = [g.get_text(strip=True) for g in genre_els if g.get_text(strip=True)]
+                    if not genres:
+                        genres = list(self.default_genres)
+
+                    is_series = (
+                        "/series/" in href.lower()
+                        or "/tvshows/" in href.lower()
+                        or "season" in title.lower()
+                        or bool(re.search(r"\bs0?\d+\b", title.lower()))
+                        or (self.is_anime and "movie" not in title.lower() and "/movies/" not in href.lower())
+                    )
+                    year = extract_year_from_text(title, "")
+                    lang_tag = detect_language_tag(title)
+                    if self.is_anime and not lang_tag:
+                        is_sub = bool(card.select_one(".tick-sub"))
+                        is_dub = bool(card.select_one(".tick-dub"))
+                        lang_tag = "Multi Audio" if (is_sub and is_dub) else ("Dubbed" if is_dub else "")
+
+                    item = {
+                        "id": f"{self.prefix}_{urllib.parse.quote(href, safe='')}",
+                        "title": clean_title(title),
+                        "raw_title": title,
+                        "language_tag": lang_tag,
+                        "poster_url": poster,
+                        "is_series": is_series,
+                        "year": year,
+                        "rating": "8.5",
+                        "duration": "24m" if (self.is_anime and is_series) else "",
+                        "genres": genres[:5],
+                        "description": "",
+                        "provider": self.provider_name,
+                        "source_url": href,
+                    }
+                    if not is_excluded_kids_or_serial(item):
+                        results.append(item)
+                if results:
+                    return results
+            except Exception as e:
+                logger.debug(f"{self.provider_name} search error on {base}: {e}")
+        return []
 
 
-# ----------------- AnimeWorld India Provider -----------------
-class AnimeWorldProvider:
-    """AnimeWorld India (watchanimeworld.one) - Best source for Hindi, Telugu, Tamil & English Anime"""
-    BASE_URL = "https://watchanimeworld.one/"
+async def fetch_external_page_details_and_servers(http_client: httpx.AsyncClient, raw_id: str) -> dict:
+    """
+    Scrape full metadata (synopsis, genres, poster, seasons/episodes) AND all embedded stream servers
+    (e.g. WatchAnimeWorld Server 1 MultiCloud, Server 2 Abyss, Toonstream, 5MovieRulz, Animerulz, etc.).
+    """
+    prefix, encoded_url = raw_id.split("_", 1)
+    target_url = urllib.parse.unquote(encoded_url)
+    provider_label = prefix.upper()
 
-    def __init__(self, http_client: httpx.AsyncClient):
-        self.http_client = http_client
+    res = await http_client.get(target_url, headers=BROWSER_HEADERS, timeout=7.0, follow_redirects=True)
+    res.raise_for_status()
+    soup = BeautifulSoup(res.text, "html.parser")
 
-    async def search(self, query: str) -> List[dict]:
-        try:
-            url = f"{self.BASE_URL}?s={urllib.parse.quote(query)}"
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
-            res = await self.http_client.get(url, headers=headers, timeout=6.0)
-            if res.status_code != 200:
-                return []
-            soup = BeautifulSoup(res.text, "html.parser")
-            results = []
-            for article in soup.select("article, .post-item, .bsx, .animposx"):
-                a_tag = article.select_one("a")
-                if not a_tag:
-                    continue
-                href = a_tag.get("href") or ""
-                title_elem = article.select_one(".tt, h2, h3, .title") or a_tag
-                title = title_elem.get_text(strip=True) if title_elem else ""
-                if not href or not title:
-                    continue
-                
-                img_tag = article.select_one("img")
-                poster = ""
-                if img_tag:
-                    poster = img_tag.get("data-src") or img_tag.get("src") or ""
-                    if poster.startswith("//"):
-                        poster = "https:" + poster
+    title_el = soup.select_one("h1.entry-title, h1.title, h1, .film-name, .heading-name")
+    raw_title = title_el.get_text(strip=True) if title_el else (soup.title.string if soup.title else "Movie")
+    title = clean_title(raw_title)
 
-                is_series = "/series/" in href or "season" in title.lower() or "s0" in title.lower()
-                year = ""
-                for word in title.split():
-                    if word.isdigit() and 1980 <= int(word) <= 2030:
-                        year = word
-                        break
+    desc_el = soup.select_one(".entry-content p, .description, .synopsis, .film-description, .overview, meta[name='description']")
+    description = ""
+    if desc_el:
+        description = desc_el.get("content", "") if desc_el.name == "meta" else desc_el.get_text(strip=True)
 
-                results.append({
-                    "id": f"animeworld_{urllib.parse.quote(href, safe='')}",
-                    "title": clean_title(title),
-                    "raw_title": title,
-                    "poster_url": poster,
-                    "is_series": is_series,
-                    "year": year or "2024",
-                    "rating": "8.8",
-                    "duration": "24m",
-                    "genres": ["Anime", "Action", "Animation"],
-                    "provider": "AnimeWorld"
-                })
-            return results
-        except Exception as e:
-            logger.warning(f"AnimeWorld search error: {e}")
-            return []
+    poster_el = soup.select_one("meta[property='og:image'], .poster img, .film-poster img, .entry-content img")
+    poster = ""
+    if poster_el:
+        poster = poster_el.get("content") or poster_el.get("data-src") or poster_el.get("src") or ""
 
+    genres = [g.get_text(strip=True) for g in soup.select(".genres a, .genre a, a[rel='category tag'], .m-genres a") if g.get_text(strip=True)]
+    if not genres:
+        genres = ["Cinema"]
 
-# ----------------- HiAnime Provider -----------------
-class HiAnimeProvider:
-    """HiAnime (hianime.biz.pl) - Leading anime stream catalog"""
-    BASE_URL = "https://hianime.biz.pl/"
+    # Extract all embedded servers (WatchAnimeWorld: ul.aa-tbs-video li, .video-options a, iframe, etc.)
+    servers = []
+    seen_urls = set()
 
-    def __init__(self, http_client: httpx.AsyncClient):
-        self.http_client = http_client
+    # 1. Server labels from WatchAnimeWorld / Torofilm / Dooplay tabs
+    server_labels = []
+    for li in soup.select("ul.aa-tbs-video li, .video-options a, .server-list li, .servers-list li, [data-server]"):
+        txt = li.get_text(" ", strip=True)
+        if txt:
+            server_labels.append(txt)
 
-    async def search(self, query: str) -> List[dict]:
-        try:
-            url = f"{self.BASE_URL}search?keyword={urllib.parse.quote(query)}"
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
-            res = await self.http_client.get(url, headers=headers, timeout=6.0)
-            if res.status_code != 200:
-                return []
-            soup = BeautifulSoup(res.text, "html.parser")
-            results = []
-            for item in soup.select(".flw-item"):
-                name_elem = item.select_one(".film-name a")
-                if not name_elem:
-                    continue
-                title = name_elem.get_text(strip=True)
-                href = name_elem.get("href") or ""
-                poster_elem = item.select_one(".film-poster img")
-                poster = ""
-                if poster_elem:
-                    poster = poster_elem.get("data-src") or poster_elem.get("src") or ""
-                
-                is_sub = bool(item.select_one(".tick-sub"))
-                is_dub = bool(item.select_one(".tick-dub"))
-                lang_tag = "Multi Dub" if is_sub and is_dub else ("Dubbed" if is_dub else "Subbed")
+    # 2. All iframes on the page
+    iframes = soup.select("iframe")
+    for idx, ifr in enumerate(iframes):
+        src = ifr.get("data-src") or ifr.get("src") or ""
+        if not src or "about:blank" in src or "facebook.com" in src or "google.com" in src:
+            continue
+        if src.startswith("//"):
+            src = "https:" + src
+        elif src.startswith("/"):
+            parsed = urllib.parse.urlparse(target_url)
+            src = f"{parsed.scheme}://{parsed.netloc}{src}"
+        if src in seen_urls:
+            continue
+        seen_urls.add(src)
+        label = server_labels[idx] if idx < len(server_labels) else f"Server {len(servers) + 1}"
+        servers.append({
+            "server_label": f"Server {len(servers) + 1}",
+            "server_name": label,
+            "provider": provider_label,
+            "id": f"embed::{urllib.parse.quote(src, safe='')}",
+            "embed_url": src,
+            "quality": "HD",
+            "format": "EMBED",
+        })
 
-                results.append({
-                    "id": f"hianime_{urllib.parse.quote(href, safe='')}",
-                    "title": clean_title(title),
-                    "raw_title": title,
-                    "language_tag": lang_tag,
-                    "poster_url": poster,
-                    "is_series": True,
-                    "year": "2024",
-                    "rating": "8.9",
-                    "duration": "24m",
-                    "genres": ["Anime", "Animation", "Action"],
-                    "provider": "HiAnime"
-                })
-            return results
-        except Exception as e:
-            logger.warning(f"HiAnime search error: {e}")
-            return []
+    # 3. Direct MP4/M3U8/download links if present (e.g., 5MovieRulz / 4KHDHub)
+    for a_tag in soup.select("a[href]"):
+        href = a_tag.get("href") or ""
+        low_h = href.lower()
+        txt = a_tag.get_text(strip=True) or ""
+        if any(ext in low_h for ext in [".mp4", ".m3u8", "streamwish", "filemoon", "vidhide", "dood", "abyss", "zephyrix", "streamtape"]):
+            if href.startswith("//"):
+                href = "https:" + href
+            if href in seen_urls or not href.startswith("http"):
+                continue
+            seen_urls.add(href)
+            is_direct = ".mp4" in low_h or ".m3u8" in low_h
+            q_match = re.search(r"(2160p|4k|1080p|720p|480p|360p)", txt + " " + low_h, re.I)
+            quality = q_match.group(1).upper() if q_match else "HD"
+            servers.append({
+                "server_label": f"Server {len(servers) + 1}",
+                "server_name": txt[:30] or f"{provider_label} Stream",
+                "provider": provider_label,
+                "id": f"direct::{urllib.parse.quote(href, safe='')}" if is_direct else f"embed::{urllib.parse.quote(href, safe='')}",
+                "embed_url": href,
+                "quality": quality,
+                "format": "MP4" if ".mp4" in low_h else ("HLS" if ".m3u8" in low_h else "EMBED"),
+            })
 
+    # 4. Extract episodes if series page
+    seasons = []
+    ep_links = []
+    for a_ep in soup.select(".episodes-list a, .episodios a, ul.eplist a, a[href*='/episode/']"):
+        ep_href = a_ep.get("href") or ""
+        ep_txt = a_ep.get_text(strip=True) or f"Ep {len(ep_links) + 1}"
+        if ep_href:
+            ep_links.append({
+                "episode": len(ep_links) + 1,
+                "title": ep_txt[:40],
+                "url": ep_href,
+            })
+    is_series = bool(ep_links) or "/series/" in target_url.lower()
+    if ep_links:
+        seasons.append({"season": 1, "episodes": ep_links[:100]})
 
-# ----------------- Animerulz Provider -----------------
-class AnimerulzProvider:
-    """Animerulz (animerulz.com.in) - Best source for Indian Anime sub/dub"""
-    BASE_URL = "https://animerulz.com.in/"
-
-    def __init__(self, http_client: httpx.AsyncClient):
-        self.http_client = http_client
-
-    async def search(self, query: str) -> List[dict]:
-        try:
-            url = f"{self.BASE_URL}?s={urllib.parse.quote(query)}"
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
-            res = await self.http_client.get(url, headers=headers, timeout=6.0)
-            if res.status_code != 200:
-                return []
-            soup = BeautifulSoup(res.text, "html.parser")
-            results = []
-            for item in soup.select("article, .post-item, .item, .featured, .entry"):
-                a_tag = item.select_one("a")
-                if not a_tag:
-                    continue
-                href = a_tag.get("href") or ""
-                title_elem = item.select_one("h2, h3, .title, .entry-title") or a_tag
-                title = title_elem.get_text(strip=True) if title_elem else ""
-                if not href or not title:
-                    continue
-                
-                img_tag = item.select_one("img")
-                poster = ""
-                if img_tag:
-                    poster = img_tag.get("src") or img_tag.get("data-src") or ""
-                
-                results.append({
-                    "id": f"animerulz_{urllib.parse.quote(href, safe='')}",
-                    "title": clean_title(title),
-                    "raw_title": title,
-                    "poster_url": poster,
-                    "is_series": True,
-                    "year": "2024",
-                    "rating": "8.7",
-                    "duration": "24m",
-                    "genres": ["Anime", "Animation"],
-                    "provider": "Animerulz"
-                })
-            return results
-        except Exception as e:
-            logger.warning(f"Animerulz search error: {e}")
-            return []
+    lang_tag = detect_language_tag(raw_title + " " + " ".join(server_labels)) or "Multi Audio"
+    return {
+        "id": raw_id,
+        "title": title,
+        "raw_title": raw_title,
+        "is_series": is_series,
+        "subject_type": 2 if is_series else 1,
+        "year": extract_year_from_text(raw_title, ""),
+        "duration": "",
+        "genres": genres[:6],
+        "description": description or f"Stream {title} via {provider_label}.",
+        "director": "",
+        "stars": "",
+        "rating": "8.5",
+        "poster_url": poster,
+        "seasons": seasons,
+        "dubs": [{
+            "id": raw_id,
+            "subject_id": raw_id,
+            "language": lang_tag,
+            "raw_language": lang_tag,
+            "title": lang_tag,
+            "is_current": True,
+        }],
+        "servers": servers,
+        "active_dub_index": 0,
+        "active_language": lang_tag,
+        "provider": provider_label,
+    }
 
 
 # ----------------- Aggregated Multi-Search Engine -----------------
@@ -416,64 +473,108 @@ class SearchAggregator:
 
     async def multi_search(self, http_client: httpx.AsyncClient, query: str, provider: str = "all") -> List[dict]:
         """
-        Search across MovieBox, Dramachi, 4KHDHub, AnimeWorld, HiAnime, and Animerulz concurrently.
+        Search concurrently across ALL sources (MovieBox, Dramachi, 4KHDHub, 5MovieRulz,
+        AnimeWorld, Toonstream, HiAnime/Aniwatch, Animerulz, AnimeKai, DeadToons, Animelok, AnimeCat, AnimeFrenzy).
+        Deduplicates same-name titles into a single card with a merged `servers` list!
         """
-        tasks = []
         dramachi = DramachiProvider(http_client)
-        fourkhd = FourKHdHubProvider(http_client)
-        animeworld = AnimeWorldProvider(http_client)
-        hianime = HiAnimeProvider(http_client)
-        animerulz = AnimerulzProvider(http_client)
 
-        # 1. MovieBox search
+        web_scrapers = [
+            GenericWebScraper(http_client, "4khd", "4KHDHub", ["https://4khdhub.one", "https://4khdhub.dad"], default_genres=["4K Ultra HD", "Cinema"]),
+            GenericWebScraper(http_client, "movierulz", "5MovieRulz", ["https://www.5movierulz.dentist", "https://5movierulz.vet", "https://5movierulz.tc"], default_genres=["Telugu", "Hindi", "Cinema"]),
+            GenericWebScraper(http_client, "animeworld", "AnimeWorld", ["https://watchanimeworld.one", "https://animeworld-india.me"], default_genres=["Anime", "Action"], is_anime=True),
+            GenericWebScraper(http_client, "toonstream", "Toonstream", ["https://toonstream.love", "https://toonstream.co"], default_genres=["Anime", "Cartoon"], is_anime=True),
+            GenericWebScraper(http_client, "hianime", "HiAnime", ["https://hianime.biz.pl", "https://hianime.to"], search_path="search?keyword={q}", default_genres=["Anime", "Animation"], is_anime=True),
+            GenericWebScraper(http_client, "animerulz", "Animerulz", ["https://animerulz.com.in", "https://animerulz.net"], default_genres=["Anime", "Sub/Dub"], is_anime=True),
+            GenericWebScraper(http_client, "animekai", "AnimeKai", ["https://animekai.to", "https://animekai.bz"], search_path="browser?keyword={q}", default_genres=["Anime"], is_anime=True),
+            GenericWebScraper(http_client, "deadtoons", "DeadToons", ["https://deadtoons.co", "https://deadtoons.org"], default_genres=["Anime", "Hindi Dub"], is_anime=True),
+            GenericWebScraper(http_client, "animelok", "Animelok", ["https://animelok.com", "https://animecat.net", "https://animefrenzy.cc"], default_genres=["Anime"], is_anime=True),
+        ]
+
+        async def run_with_timeout(coro, timeout=4.2):
+            try:
+                return await asyncio.wait_for(coro, timeout=timeout)
+            except Exception:
+                return []
+
+        tasks = []
+
+        # 1. MovieBox primary search
         if provider in ["all", "moviebox"]:
             async def run_mb():
                 loop = asyncio.get_event_loop()
-                try:
-                    items = await loop.run_in_executor(None, self.moviebox.search, query)
-                    for it in items:
-                        it["provider"] = "MovieBox"
-                    return items
-                except Exception as e:
-                    logger.warning(f"MovieBox async search error: {e}")
-                    return []
-            tasks.append(run_mb())
+                items = await loop.run_in_executor(None, self.moviebox.search, query)
+                for it in items:
+                    it["provider"] = "MovieBox"
+                return items
+            tasks.append(run_with_timeout(run_mb(), timeout=5.5))
 
         # 2. Dramachi search
         if provider in ["all", "dramachi"]:
-            tasks.append(dramachi.search(query))
+            tasks.append(run_with_timeout(dramachi.search(query), timeout=4.2))
 
-        # 3. 4KHDHub search
-        if provider in ["all", "4khdhub"]:
-            tasks.append(fourkhd.search(query))
-
-        # 4. AnimeWorld search (Hindi/Telugu/English anime)
-        if provider in ["all", "anime", "animeworld"]:
-            tasks.append(animeworld.search(query))
-
-        # 5. HiAnime search
-        if provider in ["all", "anime", "hianime"]:
-            tasks.append(hianime.search(query))
-
-        # 6. Animerulz search
-        if provider in ["all", "anime", "animerulz"]:
-            tasks.append(animerulz.search(query))
+        # 3. All external web scrapers in parallel
+        for scraper in web_scrapers:
+            if provider == "all" or provider == scraper.prefix or (provider == "anime" and scraper.is_anime):
+                tasks.append(run_with_timeout(scraper.search(query), timeout=4.2))
 
         results_lists = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        combined = []
-        seen_titles = set()
-        for res in results_lists:
-            if isinstance(res, list):
-                for item in res:
-                    # Filter out any TV series (Movies only)
-                    if item.get("is_series"):
-                        continue
-                    key = (item.get("title", "").strip().lower(), item.get("year", ""))
-                    if key not in seen_titles:
-                        seen_titles.add(key)
-                        combined.append(item)
 
-        # Sort: MovieBox primary, then others
+        # Merge & Deduplicate by normalized title + series flag
+        merged_map: Dict[tuple, dict] = {}
+        ordered_keys: List[tuple] = []
+
+        for res in results_lists:
+            if not isinstance(res, list):
+                continue
+            for item in res:
+                if not item or is_excluded_kids_or_serial(item):
+                    continue
+                norm = normalize_merge_key(item.get("title") or item.get("raw_title") or "")
+                if not norm:
+                    continue
+                key = (norm, bool(item.get("is_series")))
+
+                server_entry = {
+                    "server_label": "",
+                    "provider": item.get("provider", "MovieBox"),
+                    "id": item["id"],
+                    "language_tag": item.get("language_tag", ""),
+                    "raw_title": item.get("raw_title", ""),
+                }
+
+                if key not in merged_map:
+                    item_copy = dict(item)
+                    item_copy["servers"] = [server_entry]
+                    merged_map[key] = item_copy
+                    ordered_keys.append(key)
+                else:
+                    existing = merged_map[key]
+                    # Avoid duplicate provider entries on same card
+                    if not any(s["id"] == server_entry["id"] for s in existing["servers"]):
+                        existing["servers"].append(server_entry)
+                    # Enrich metadata from secondary sources if primary lacks it
+                    if not existing.get("poster_url") and item.get("poster_url"):
+                        existing["poster_url"] = item["poster_url"]
+                    if not existing.get("year") and item.get("year"):
+                        existing["year"] = item["year"]
+                    if not existing.get("description") and item.get("description"):
+                        existing["description"] = item["description"]
+                    # Merge unique genres for better metadata & search
+                    existing_genres = set(existing.get("genres") or [])
+                    for g in (item.get("genres") or []):
+                        if g and g not in existing_genres:
+                            existing_genres.add(g)
+                    existing["genres"] = list(existing_genres)[:6]
+
+        combined = []
+        for key in ordered_keys:
+            item = merged_map[key]
+            # Label servers sequentially: Server 1, Server 2, Server 3...
+            for idx, srv in enumerate(item["servers"]):
+                srv["server_label"] = f"Server {idx + 1}"
+            combined.append(item)
+
+        # Sort: MovieBox primary, then others, preserving relevance
         combined.sort(key=lambda x: (0 if x.get("provider") == "MovieBox" else 1))
         return combined

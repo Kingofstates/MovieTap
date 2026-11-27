@@ -1495,6 +1495,16 @@ body {
   object-fit: contain;
 }
 
+.embed-player-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #000;
+  z-index: 14;
+}
+
 /* Suppress browser native WebVTT render so it never duplicates custom subtitle overlay */
 video::cue {
   visibility: hidden !important;
