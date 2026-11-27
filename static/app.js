@@ -119,6 +119,7 @@ const DOM = {
   modalPlayBtn: document.getElementById('modalPlayBtn'),
   modalDownloadBtn: document.getElementById('modalDownloadBtn'),
   modalWatchlistBtn: document.getElementById('modalWatchlistBtn'),
+  modalShareBtn: document.getElementById('modalShareBtn'),
 
   // Server Selector in Modal
   modalServerSection: document.getElementById('modalServerSection'),
@@ -168,6 +169,12 @@ const DOM = {
   playerBigPlayBtn: document.getElementById('playerBigPlayBtn'),
   playerSpinner: document.getElementById('playerSpinner'),
   playerControlsBar: document.getElementById('playerControlsBar'),
+  btnPlayerShare: document.getElementById('btnPlayerShare'),
+  playerGestureLayer: document.getElementById('playerGestureLayer'),
+  seekLeftIndicator: document.getElementById('seekLeftIndicator'),
+  seekLeftText: document.getElementById('seekLeftText'),
+  seekRightIndicator: document.getElementById('seekRightIndicator'),
+  seekRightText: document.getElementById('seekRightText'),
 
   // Hotstar Audio & Subtitles Drawer
   audioSubDrawer: document.getElementById('audioSubDrawer'),
@@ -210,7 +217,24 @@ document.addEventListener('DOMContentLoaded', () => {
   updateWatchlistBadge();
   renderContinueWatching();
   loadHomepage();
+  handleInitialDeepLink();
 });
+
+function handleInitialDeepLink() {
+  const params = new URLSearchParams(window.location.search);
+  const watchId = params.get('watch');
+  const detailId = params.get('id');
+  const sParam = parseInt(params.get('s') || '0', 10);
+  const eParam = parseInt(params.get('e') || '0', 10);
+
+  if (watchId) {
+    if (sParam > 0) state.selectedSeason = sParam;
+    if (eParam > 0) state.selectedEpisode = eParam;
+    openDetails(watchId, true);
+  } else if (detailId) {
+    openDetails(detailId, false);
+  }
+}
 
 // ----------------- Wallpaper Page-Refresh Loader -----------------
 function initWallpaperLoop() {
@@ -397,13 +421,28 @@ function initEventListeners() {
   DOM.btnCancelDownload.addEventListener('click', closeDownloadModal);
   DOM.btnConfirmDownload.addEventListener('click', executeDownload);
 
+  if (DOM.modalShareBtn) {
+    DOM.modalShareBtn.addEventListener('click', () => shareCurrentMedia(false));
+  }
+  if (DOM.btnPlayerShare) {
+    DOM.btnPlayerShare.addEventListener('click', (e) => {
+      e.stopPropagation();
+      shareCurrentMedia(true);
+    });
+  }
+
   // Player Controls
   DOM.playerCloseBtn.addEventListener('click', closePlayer);
-  DOM.btnPlayPause.addEventListener('click', togglePlayPause);
-  DOM.playerBigPlayBtn.addEventListener('click', togglePlayPause);
-  DOM.videoElement.addEventListener('click', togglePlayPause);
-  DOM.btnRewind.addEventListener('click', () => seekRelative(-10));
-  DOM.btnForward.addEventListener('click', () => seekRelative(10));
+  DOM.btnPlayPause.addEventListener('click', (e) => { e.stopPropagation(); togglePlayPause(); });
+  DOM.playerBigPlayBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePlayPause(); });
+  DOM.btnRewind.addEventListener('click', (e) => { e.stopPropagation(); seekRelative(-10); showSeekFeedback('left', 10); });
+  DOM.btnForward.addEventListener('click', (e) => { e.stopPropagation(); seekRelative(10); showSeekFeedback('right', 10); });
+
+  // Clean Mobile & Desktop Gesture Layer (Single-tap = Play/Pause, Double-tap Left/Right = -10s/+10s)
+  if (DOM.playerGestureLayer) {
+    DOM.playerGestureLayer.addEventListener('touchend', handlePlayerGesture, { passive: false });
+    DOM.playerGestureLayer.addEventListener('click', handlePlayerGesture);
+  }
   DOM.btnVolume.addEventListener('click', toggleMute);
   DOM.volumeSlider.addEventListener('input', (e) => {
     DOM.videoElement.volume = parseFloat(e.target.value);
@@ -793,8 +832,13 @@ async function executeSearch(query, provider = 'all') {
 
 // ----------------- Disney+ / Hotstar Details Modal -----------------
 async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
-  if (!autoPlay && (!history.state || history.state.view !== 'details')) {
-    history.pushState({ view: 'details', id: subjectId }, '', '#details');
+  if (!autoPlay) {
+    const shareQuery = `?id=${encodeURIComponent(subjectId)}`;
+    if (!history.state || history.state.view !== 'details') {
+      history.pushState({ view: 'details', id: subjectId }, '', shareQuery);
+    } else {
+      history.replaceState({ view: 'details', id: subjectId }, '', shareQuery);
+    }
   }
   DOM.detailsModal.classList.add('active');
   DOM.modalTitle.textContent = "Loading...";
@@ -1091,7 +1135,7 @@ async function fetchSubtitlesPreview(subjectId, resourceId) {
 function closeDetails(fromPopState = false) {
   DOM.detailsModal.classList.remove('active');
   if (!fromPopState && history.state && history.state.view === 'details') {
-    history.replaceState({ view: 'home' }, '', window.location.pathname + window.location.search);
+    history.replaceState({ view: 'home' }, '', window.location.pathname);
   }
 }
 
@@ -1231,11 +1275,12 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
   DOM.playerModal.classList.add('active');
   enterPlayerFullscreen();
 
-  // Push or replace browser history so Back button returns to Home instead of exiting website
+  // Push or replace browser history with unique shareable ?watch= URL
+  const watchQuery = `?watch=${encodeURIComponent(media.id)}${media.is_series && season > 0 ? `&s=${season}&e=${episode}` : ''}`;
   if (history.state && (history.state.view === 'details' || history.state.view === 'player')) {
-    history.replaceState({ view: 'player', id: media.id }, '', '#watch');
+    history.replaceState({ view: 'player', id: media.id }, '', watchQuery);
   } else {
-    history.pushState({ view: 'player', id: media.id }, '', '#watch');
+    history.pushState({ view: 'player', id: media.id }, '', watchQuery);
   }
 
   DOM.detailsModal.classList.remove('active');
@@ -1383,6 +1428,7 @@ function playStream(streamUrl, startTime = 0) {
   if (isEmbed && DOM.embedPlayerFrame) {
     DOM.videoElement.pause();
     DOM.videoElement.style.display = 'none';
+    if (DOM.playerGestureLayer) DOM.playerGestureLayer.style.display = 'none';
     if (DOM.playerControlsBar) DOM.playerControlsBar.style.display = 'none';
     DOM.playerSpinner.classList.remove('visible');
     DOM.playerBigPlayBtn.classList.remove('visible');
@@ -1396,6 +1442,7 @@ function playStream(streamUrl, startTime = 0) {
     DOM.embedPlayerFrame.src = 'about:blank';
   }
   DOM.videoElement.style.display = 'block';
+  if (DOM.playerGestureLayer) DOM.playerGestureLayer.style.display = 'block';
   if (DOM.playerControlsBar) DOM.playerControlsBar.style.display = '';
 
   const isDash = streamUrl.toLowerCase().includes('.mpd') || 
@@ -1765,7 +1812,43 @@ function closePlayer(fromPopState = false) {
   renderContinueWatching();
 
   if (!fromPopState && history.state && (history.state.view === 'player' || history.state.view === 'details')) {
-    history.replaceState({ view: 'home' }, '', window.location.pathname + window.location.search);
+    history.replaceState({ view: 'home' }, '', window.location.pathname);
+  }
+}
+
+// ----------------- Unique Shareable Links -----------------
+async function shareCurrentMedia(isWatchLink = false) {
+  const media = state.currentDetails;
+  if (!media) return;
+
+  const base = window.location.origin + window.location.pathname;
+  const targetId = (state.activeServer && state.activeServer.id && !String(state.activeServer.id).startsWith('embed::'))
+    ? state.activeServer.id
+    : media.id;
+
+  let shareUrl = `${base}?id=${encodeURIComponent(targetId)}`;
+  if (isWatchLink) {
+    shareUrl = `${base}?watch=${encodeURIComponent(targetId)}`;
+    if (media.is_series && state.selectedSeason > 0) {
+      shareUrl += `&s=${state.selectedSeason}&e=${state.selectedEpisode}`;
+    }
+  }
+
+  const shareTitle = `${media.title} - Room 206`;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: shareTitle, text: `Watch ${media.title} on Room 206`, url: shareUrl });
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    showToast('Unique link copied! Share it with friends.');
+  } catch (err) {
+    prompt('Copy this link to share:', shareUrl);
   }
 }
 
@@ -1824,6 +1907,102 @@ async function recoverStalledPlayback(reasonMsg) {
   } finally {
     state.isRecoveringStream = false;
   }
+}
+
+let gestureSingleTapTimer = null;
+let gestureLastTapTime = 0;
+let gestureLastZone = null;
+let gestureTapCount = 0;
+let gestureFeedbackTimer = null;
+let lastTouchHandledAt = 0;
+
+function showSeekFeedback(side, totalSec) {
+  const el = side === 'left' ? DOM.seekLeftIndicator : DOM.seekRightIndicator;
+  const txt = side === 'left' ? DOM.seekLeftText : DOM.seekRightText;
+  if (!el || !txt) return;
+
+  txt.textContent = side === 'left' ? `-${totalSec}s` : `+${totalSec}s`;
+  if (side === 'left' && DOM.seekRightIndicator) DOM.seekRightIndicator.classList.remove('active');
+  if (side === 'right' && DOM.seekLeftIndicator) DOM.seekLeftIndicator.classList.remove('active');
+
+  el.classList.add('active');
+  clearTimeout(gestureFeedbackTimer);
+  gestureFeedbackTimer = setTimeout(() => {
+    el.classList.remove('active');
+    gestureTapCount = 0;
+    gestureLastZone = null;
+  }, 700);
+}
+
+function handlePlayerGesture(e) {
+  if (e.target.closest('#playerControlsBar') ||
+      e.target.closest('#playerTopBar') ||
+      e.target.closest('#audioSubDrawer') ||
+      e.target.closest('#playerBigPlayBtn') ||
+      e.target.closest('.dropdown-menu')) {
+    return;
+  }
+
+  // Prevent mobile synthetic click firing 300ms after touchend
+  const now = Date.now();
+  if (e.type === 'touchend') {
+    e.preventDefault();
+    lastTouchHandledAt = now;
+  } else if (e.type === 'click' && (now - lastTouchHandledAt < 500)) {
+    return;
+  }
+
+  const rect = DOM.playerContainer.getBoundingClientRect();
+  const clientX = (e.changedTouches && e.changedTouches[0])
+    ? e.changedTouches[0].clientX
+    : (e.clientX !== undefined ? e.clientX : rect.left + rect.width / 2);
+  const relX = (clientX - rect.left) / (rect.width || 1);
+
+  let zone = 'center';
+  if (relX < 0.35) zone = 'left';
+  else if (relX > 0.65) zone = 'right';
+
+  const diff = now - gestureLastTapTime;
+
+  if (diff < 320 && gestureLastZone === zone) {
+    clearTimeout(gestureSingleTapTimer);
+    gestureSingleTapTimer = null;
+
+    if (zone === 'center') {
+      toggleFullscreen();
+      gestureTapCount = 0;
+      gestureLastZone = null;
+      gestureLastTapTime = now;
+      resetControlsTimer();
+      return;
+    }
+
+    gestureTapCount++;
+    const totalSec = gestureTapCount * 10;
+    if (zone === 'left') {
+      seekRelative(-10);
+      showSeekFeedback('left', totalSec);
+    } else {
+      seekRelative(10);
+      showSeekFeedback('right', totalSec);
+    }
+
+    gestureLastTapTime = now;
+    gestureLastZone = zone;
+    resetControlsTimer();
+    return;
+  }
+
+  gestureLastTapTime = now;
+  gestureLastZone = zone;
+  gestureTapCount = 1;
+
+  clearTimeout(gestureSingleTapTimer);
+  gestureSingleTapTimer = setTimeout(() => {
+    gestureTapCount = 0;
+    gestureLastZone = null;
+    togglePlayPause();
+  }, 260);
 }
 
 function togglePlayPause() {

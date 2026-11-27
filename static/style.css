@@ -1593,6 +1593,52 @@ video::cue {
   gap: 4px;
 }
 
+/* Clean Touch/Click Gesture Layer & Seek Feedback */
+.player-gesture-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+
+.seek-indicator {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%) scale(0.85);
+  background: rgba(10, 14, 23, 0.82);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+  padding: 12px 18px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1rem;
+  font-weight: 700;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+}
+
+.seek-indicator-left {
+  left: 12%;
+}
+
+.seek-indicator-right {
+  right: 12%;
+}
+
+.seek-indicator.active {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
 /* Center Overlay */
 .player-center-overlay {
   position: absolute;

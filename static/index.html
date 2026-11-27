@@ -193,6 +193,9 @@
               <button class="btn btn-secondary" id="modalWatchlistBtn">
                 <i class="fa-regular fa-bookmark"></i> Add to Watchlist
               </button>
+              <button class="btn btn-secondary" id="modalShareBtn" title="Copy or share unique link">
+                <i class="fa-solid fa-share-nodes"></i> Share
+              </button>
             </div>
           </div>
         </div>
@@ -313,6 +316,18 @@
       <!-- Subtitle Display Overlay (custom high-clarity typography; duplicate native subtitle suppressed) -->
       <div class="custom-subtitle-overlay" id="subtitleOverlay"></div>
 
+      <!-- Clean Touch/Click Gesture Layer for Single-Tap Play/Pause & Double-Tap Seek (-10s/+10s) -->
+      <div class="player-gesture-layer" id="playerGestureLayer">
+        <div class="seek-indicator seek-indicator-left" id="seekLeftIndicator">
+          <i class="fa-solid fa-rotate-left"></i>
+          <span id="seekLeftText">-10s</span>
+        </div>
+        <div class="seek-indicator seek-indicator-right" id="seekRightIndicator">
+          <i class="fa-solid fa-rotate-right"></i>
+          <span id="seekRightText">+10s</span>
+        </div>
+      </div>
+
       <!-- Player Top Bar -->
       <div class="player-top-bar" id="playerTopBar">
         <button class="player-btn-back" id="playerCloseBtn" title="Back to Details (Esc)">
@@ -326,6 +341,9 @@
             <span class="player-status-badge" id="playerQualityBadge"><i class="fa-solid fa-gear"></i> 1080p</span>
           </div>
         </div>
+        <button class="player-btn-back player-btn-share" id="btnPlayerShare" title="Share direct watch link" style="margin-left:auto;">
+          <i class="fa-solid fa-share-nodes"></i>
+        </button>
       </div>
 
       <!-- Center Big Play / Buffering Overlay -->

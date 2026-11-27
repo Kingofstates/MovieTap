@@ -22,7 +22,10 @@ import httpx
 
 import urllib.parse
 from app.client import MovieBoxClient, STREAM_REFERER, is_excluded_kids_or_serial
-from app.providers import SearchAggregator, DramachiProvider, fetch_external_page_details_and_servers
+from app.providers import (
+    SearchAggregator, DramachiProvider, GenericWebScraper,
+    fetch_external_page_details_and_servers, get_animeworld_full_index, merge_and_deduplicate_items
+)
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -189,14 +192,34 @@ async def fetch_anime_catalog() -> list:
     pop_res = await asyncio.gather(*[fetch_q(q) for q in popular_queries])
     popular_items = [it for it in pop_res if it]
 
-    combined = []
-    seen = set()
-    for item in popular_items + mb_items:
-        sid = item.get("id")
-        if sid and sid not in seen and not is_excluded_kids_or_serial(item):
-            seen.add(sid)
-            combined.append(item)
-    return combined
+    # Also fetch AnimeWorld (watchanimeworld.one) catalog pages with posters + full sitemap index
+    aw_items = []
+    try:
+        h_client = get_http_client()
+        aw_scraper = GenericWebScraper(
+            h_client, "animeworld", "AnimeWorld",
+            ["https://watchanimeworld.one"], search_path="{q}", default_genres=["Anime"], is_anime=True
+        )
+        aw_series_p1, aw_movies_p1, aw_full = await asyncio.gather(
+            aw_scraper.search("series/"),
+            aw_scraper.search("movies/"),
+            get_animeworld_full_index(h_client),
+            return_exceptions=True
+        )
+        for src_list in (aw_series_p1, aw_movies_p1, aw_full):
+            if isinstance(src_list, list):
+                aw_items.extend(src_list)
+    except Exception as e:
+        logger.debug(f"AnimeWorld catalog merge skipped: {e}")
+
+    raw_combined = []
+    for it in popular_items + mb_items + aw_items:
+        if it and not is_excluded_kids_or_serial(it):
+            if "provider" not in it:
+                it["provider"] = "MovieBox"
+            raw_combined.append(it)
+
+    return merge_and_deduplicate_items(raw_combined)
 
 async def prewarm_cache():
     loop = asyncio.get_event_loop()

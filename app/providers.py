@@ -26,6 +26,132 @@ from app.client import MovieBoxClient, clean_title, is_excluded_kids_or_serial
 
 logger = logging.getLogger("room206.providers")
 
+# Cached full WatchAnimeWorld catalog index (all movies & series from sitemaps)
+ANIMEWORLD_INDEX_CACHE: List[dict] = []
+ANIMEWORLD_INDEX_TIME: float = 0.0
+ANIMEWORLD_INDEX_TTL: float = 1800.0  # 30 minutes
+
+
+async def get_animeworld_full_index(http_client: httpx.AsyncClient) -> List[dict]:
+    """Fetch and cache every movie & series listed in watchanimeworld.one sitemaps."""
+    import time
+    global ANIMEWORLD_INDEX_CACHE, ANIMEWORLD_INDEX_TIME
+    now = time.time()
+    if ANIMEWORLD_INDEX_CACHE and (now - ANIMEWORLD_INDEX_TIME < ANIMEWORLD_INDEX_TTL):
+        return ANIMEWORLD_INDEX_CACHE
+
+    sitemap_urls = [
+        ("https://watchanimeworld.one/movies-sitemap.xml", False),
+        ("https://watchanimeworld.one/series-sitemap1.xml", True),
+        ("https://watchanimeworld.one/series-sitemap2.xml", True),
+    ]
+
+    async def fetch_sm(sm_url: str, is_series: bool):
+        try:
+            r = await http_client.get(sm_url, headers=BROWSER_HEADERS, timeout=6.0, follow_redirects=True)
+            if r.status_code != 200:
+                return []
+            locs = re.findall(r"<loc>(.*?)</loc>", r.text)
+            out = []
+            for loc in locs:
+                if "/movies/" not in loc and "/series/" not in loc:
+                    continue
+                slug = loc.rstrip("/").rsplit("/", 1)[-1]
+                if not slug or slug in ("movies", "series"):
+                    continue
+                raw_title = slug.replace("-", " ").title()
+                year = extract_year_from_text(raw_title, "")
+                item = {
+                    "id": f"animeworld_{urllib.parse.quote(loc, safe='')}",
+                    "title": clean_title(raw_title),
+                    "raw_title": raw_title,
+                    "language_tag": "Multi Audio",
+                    "poster_url": "",
+                    "is_series": is_series,
+                    "year": year,
+                    "rating": "8.7",
+                    "duration": "24m" if is_series else "",
+                    "genres": ["Anime", "Animation"],
+                    "description": "",
+                    "provider": "AnimeWorld",
+                    "source_url": loc,
+                }
+                if not is_excluded_kids_or_serial(item):
+                    out.append(item)
+            return out
+        except Exception as e:
+            logger.debug(f"AnimeWorld sitemap fetch error ({sm_url}): {e}")
+            return []
+
+    parts = await asyncio.gather(*[fetch_sm(u, s) for u, s in sitemap_urls], return_exceptions=True)
+    items = []
+    seen = set()
+    for part in parts:
+        if isinstance(part, list):
+            for it in part:
+                if it["id"] not in seen:
+                    seen.add(it["id"])
+                    items.append(it)
+    if items:
+        ANIMEWORLD_INDEX_CACHE = items
+        ANIMEWORLD_INDEX_TIME = now
+    return ANIMEWORLD_INDEX_CACHE
+
+
+def merge_and_deduplicate_items(items: List[dict]) -> List[dict]:
+    """
+    Merge duplicate movies/series with the same normalized title across providers into ONE card
+    with a unified `servers` list (Server 1, Server 2, ...).
+    """
+    merged_map: Dict[tuple, dict] = {}
+    ordered_keys: List[tuple] = []
+
+    for item in items:
+        if not item or is_excluded_kids_or_serial(item):
+            continue
+        norm = normalize_merge_key(item.get("title") or item.get("raw_title") or "")
+        if not norm:
+            continue
+        key = (norm, bool(item.get("is_series")))
+
+        server_entry = {
+            "server_label": "",
+            "provider": item.get("provider", "MovieBox"),
+            "id": item["id"],
+            "language_tag": item.get("language_tag", ""),
+            "raw_title": item.get("raw_title", ""),
+        }
+
+        if key not in merged_map:
+            item_copy = dict(item)
+            item_copy["servers"] = list(item.get("servers") or [server_entry])
+            merged_map[key] = item_copy
+            ordered_keys.append(key)
+        else:
+            existing = merged_map[key]
+            for srv in (item.get("servers") or [server_entry]):
+                if not any(s["id"] == srv["id"] for s in existing["servers"]):
+                    existing["servers"].append(srv)
+            if not existing.get("poster_url") and item.get("poster_url"):
+                existing["poster_url"] = item["poster_url"]
+            if not existing.get("year") and item.get("year"):
+                existing["year"] = item["year"]
+            if not existing.get("description") and item.get("description"):
+                existing["description"] = item["description"]
+            existing_genres = set(existing.get("genres") or [])
+            for g in (item.get("genres") or []):
+                if g and g not in existing_genres:
+                    existing_genres.add(g)
+            existing["genres"] = list(existing_genres)[:6]
+
+    combined = []
+    for key in ordered_keys:
+        item = merged_map[key]
+        for idx, srv in enumerate(item["servers"]):
+            srv["server_label"] = f"Server {idx + 1}"
+        combined.append(item)
+    return combined
+
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -591,63 +717,28 @@ class SearchAggregator:
             if provider == "all" or provider == scraper.prefix or (provider == "anime" and scraper.is_anime):
                 tasks.append(run_with_timeout(scraper.search(query), timeout=4.2))
 
+        # 4. Also search full WatchAnimeWorld sitemap index so zero titles are ever missed
+        if provider in ["all", "anime", "animeworld"]:
+            async def search_aw_index():
+                idx_items = await get_animeworld_full_index(http_client)
+                q_low = query.strip().lower()
+                q_tokens = [t for t in re.split(r"\s+", q_low) if len(t) > 1]
+                matched = []
+                for it in idx_items:
+                    t_low = (it.get("title") or "").lower()
+                    if q_low in t_low or (q_tokens and all(tok in t_low for tok in q_tokens)):
+                        matched.append(it)
+                return matched[:20]
+            tasks.append(run_with_timeout(search_aw_index(), timeout=4.2))
+
         results_lists = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Merge & Deduplicate by normalized title + series flag
-        merged_map: Dict[tuple, dict] = {}
-        ordered_keys: List[tuple] = []
-
+        flat_items = []
         for res in results_lists:
-            if not isinstance(res, list):
-                continue
-            for item in res:
-                if not item or is_excluded_kids_or_serial(item):
-                    continue
-                norm = normalize_merge_key(item.get("title") or item.get("raw_title") or "")
-                if not norm:
-                    continue
-                key = (norm, bool(item.get("is_series")))
+            if isinstance(res, list):
+                flat_items.extend(res)
 
-                server_entry = {
-                    "server_label": "",
-                    "provider": item.get("provider", "MovieBox"),
-                    "id": item["id"],
-                    "language_tag": item.get("language_tag", ""),
-                    "raw_title": item.get("raw_title", ""),
-                }
-
-                if key not in merged_map:
-                    item_copy = dict(item)
-                    item_copy["servers"] = [server_entry]
-                    merged_map[key] = item_copy
-                    ordered_keys.append(key)
-                else:
-                    existing = merged_map[key]
-                    # Avoid duplicate provider entries on same card
-                    if not any(s["id"] == server_entry["id"] for s in existing["servers"]):
-                        existing["servers"].append(server_entry)
-                    # Enrich metadata from secondary sources if primary lacks it
-                    if not existing.get("poster_url") and item.get("poster_url"):
-                        existing["poster_url"] = item["poster_url"]
-                    if not existing.get("year") and item.get("year"):
-                        existing["year"] = item["year"]
-                    if not existing.get("description") and item.get("description"):
-                        existing["description"] = item["description"]
-                    # Merge unique genres for better metadata & search
-                    existing_genres = set(existing.get("genres") or [])
-                    for g in (item.get("genres") or []):
-                        if g and g not in existing_genres:
-                            existing_genres.add(g)
-                    existing["genres"] = list(existing_genres)[:6]
-
-        combined = []
-        for key in ordered_keys:
-            item = merged_map[key]
-            # Label servers sequentially: Server 1, Server 2, Server 3...
-            for idx, srv in enumerate(item["servers"]):
-                srv["server_label"] = f"Server {idx + 1}"
-            combined.append(item)
-
+        combined = merge_and_deduplicate_items(flat_items)
         # Sort: MovieBox primary, then others, preserving relevance
         combined.sort(key=lambda x: (0 if x.get("provider") == "MovieBox" else 1))
         return combined
