@@ -2184,22 +2184,25 @@ video::cue {
     padding: 0 4px;
   }
 
-  /* 3. Sleek Mobile Horizontal Navigation Carousel */
+  /* 3. Sleek Mobile Centered Navigation Categories (Watchlist moved to lower bar) */
   .hero-nav-buttons {
     display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scroll-snap-type: x mandatory;
+    flex-wrap: wrap;
     gap: 8px;
     width: 100%;
     padding: 6px 12px 10px;
     margin: 0 0 12px 0;
-    justify-content: flex-start;
-    scrollbar-width: none;
+    justify-content: center;
   }
-  .hero-nav-buttons::-webkit-scrollbar {
+
+  #heroNavButtons .hero-pill-btn[data-tab="watchlist"] {
     display: none;
+  }
+
+  .mobile-only-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
   .hero-pill-btn {
@@ -2390,15 +2393,11 @@ video::cue {
 
   .section-actions {
     display: flex;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
+    flex-wrap: wrap;
+    justify-content: center;
     width: 100%;
     gap: 6px;
     padding-bottom: 2px;
-    scrollbar-width: none;
-  }
-  .section-actions::-webkit-scrollbar {
-    display: none;
   }
 
   .section-actions .pill-btn {
@@ -3066,6 +3065,10 @@ video::cue {
 }
 
 /* ----------------- Bottom Anime Section & Footer ----------------- */
+.mobile-only-pill {
+  display: none;
+}
+
 .footer-anime-section {
   position: relative;
   width: 100%;

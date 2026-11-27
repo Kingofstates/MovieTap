@@ -312,6 +312,8 @@ function initEventListeners() {
       } else if (filter === 'telugu') {
         filterAndRenderCatalog();
         scrollToCatalog();
+      } else if (filter === 'watchlist') {
+        handleNavigation('watchlist', true);
       }
     });
   });
@@ -922,7 +924,7 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null, keep
   DOM.modalSubtitlesList.innerHTML = `<span style="color: #8fa0b5; font-size: 0.85rem;">Checking subtitles...</span>`;
 
   try {
-    const res = await fetch(`/api/details?id=${subjectId}`);
+    const res = await fetch(`/api/details?id=${encodeURIComponent(subjectId)}`);
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Failed to fetch details');
 
@@ -1235,7 +1237,7 @@ async function fetchSubtitlesPreview(subjectId, resourceId) {
 
 function closeDetails(fromPopState = false) {
   DOM.detailsModal.classList.remove('active');
-  if (!fromPopState && history.state && history.state.view === 'details') {
+  if (!fromPopState && (window.location.search || window.location.hash || (history.state && history.state.view !== 'home'))) {
     history.replaceState({ view: 'home' }, '', window.location.pathname);
   }
 }
@@ -1427,16 +1429,29 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
   DOM.playerSpinner.classList.add('visible');
   DOM.playerBigPlayBtn.classList.remove('visible');
 
-  // Populate Hotstar Audio Drawer
+  // Populate Hotstar Audio Drawer (including cross-server languages!)
   const dubs = (media.dubs && media.dubs.length > 0)
-    ? media.dubs
+    ? [...media.dubs]
     : [{ id: media.id, title: media.title, language: 'Original Audio', is_current: true }];
+  if (!dubs.some(d => (d.language || '').toLowerCase().includes('telugu')) && state.currentMergedServers) {
+    const telSrv = state.currentMergedServers.find(s =>
+      (s.language_tag || '').toLowerCase().includes('telugu') || (s.provider || '').toLowerCase() === 'animeworld'
+    );
+    if (telSrv && String(telSrv.id) !== String(media.id)) {
+      dubs.unshift({
+        id: telSrv.id,
+        title: telSrv.raw_title || media.title,
+        language: `Telugu (${telSrv.provider || 'AnimeWorld'})`,
+        is_server_switch: true
+      });
+    }
+  }
   populateAudioDrawer(dubs, activeDub.id);
 
   try {
     const sNum = media.is_series ? season : 0;
     const epNum = media.is_series ? episode : 0;
-    const res = await fetch(`/api/streams?id=${activeDub.id}&season=${sNum}&episode=${epNum}`);
+    const res = await fetch(`/api/streams?id=${encodeURIComponent(activeDub.id)}&season=${sNum}&episode=${epNum}`);
     if (mySessionId !== state.playbackSessionId) return;
     const data = await res.json();
     if (mySessionId !== state.playbackSessionId) return;
@@ -1698,6 +1713,14 @@ async function switchAudioLanguageInPlayer(newDub) {
     return;
   }
 
+  if (newDub.is_server_switch) {
+    closeAudioSubDrawer();
+    state.itemServersMap[newDub.id] = state.currentMergedServers;
+    showToast(`Switching server for ${newDub.language}...`);
+    openDetails(newDub.id, true, null, true);
+    return;
+  }
+
   showToast(`Switching audio to ${newDub.language}...`);
   const currentTimestamp = DOM.videoElement.currentTime || 0;
   const wasPlaying = !DOM.videoElement.paused;
@@ -1706,7 +1729,9 @@ async function switchAudioLanguageInPlayer(newDub) {
   DOM.playerSpinner.classList.add('visible');
 
   try {
-    const res = await fetch(`/api/streams?id=${newDub.id}&season=0&episode=0`);
+    const sNum = state.currentDetails && state.currentDetails.is_series ? state.selectedSeason : 0;
+    const epNum = state.currentDetails && state.currentDetails.is_series ? state.selectedEpisode : 0;
+    const res = await fetch(`/api/streams?id=${encodeURIComponent(newDub.id)}&season=${sNum}&episode=${epNum}`);
     const data = await res.json();
     if (!data.success || data.streams.length === 0) {
       throw new Error(`No streams available for audio track: ${newDub.language}`);
@@ -1937,7 +1962,7 @@ function closePlayer(fromPopState = false) {
   closeAllDropdowns();
   renderContinueWatching();
 
-  if (!fromPopState && history.state && (history.state.view === 'player' || history.state.view === 'details')) {
+  if (!fromPopState && (window.location.search || window.location.hash || (history.state && history.state.view !== 'home'))) {
     history.replaceState({ view: 'home' }, '', window.location.pathname);
   }
 }
@@ -2127,7 +2152,14 @@ function handlePlayerGesture(e) {
   gestureSingleTapTimer = setTimeout(() => {
     gestureTapCount = 0;
     gestureLastZone = null;
-    togglePlayPause();
+    // Single tap shows/toggles controls & details without auto-pausing
+    if (DOM.playerContainer.classList.contains('hide-controls')) {
+      resetControlsTimer();
+    } else if (state.isPlaying) {
+      DOM.playerContainer.classList.add('hide-controls');
+    } else {
+      resetControlsTimer();
+    }
   }, 260);
 }
 
@@ -2477,6 +2509,8 @@ function updateWatchlistBadge() {
   const cnt = state.watchlist ? state.watchlist.length : 0;
   if (DOM.watchlistCount) DOM.watchlistCount.textContent = cnt;
   if (DOM.heroWatchlistCount) DOM.heroWatchlistCount.textContent = cnt;
+  const catBadge = document.getElementById('catalogWatchlistCount');
+  if (catBadge) catBadge.textContent = cnt;
 }
 
 function renderContinueWatching() {
