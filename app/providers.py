@@ -65,7 +65,7 @@ async def get_animeworld_full_index(http_client: httpx.AsyncClient) -> List[dict
                     "id": f"animeworld_{urllib.parse.quote(loc, safe='')}",
                     "title": clean_title(raw_title),
                     "raw_title": raw_title,
-                    "language_tag": "Multi Audio",
+                    "language_tag": "Telugu / Hindi / Tamil",
                     "poster_url": "",
                     "is_series": is_series,
                     "year": year,
@@ -438,7 +438,9 @@ class GenericWebScraper:
                     )
                     year = extract_year_from_text(title, "")
                     lang_tag = detect_language_tag(title)
-                    if self.is_anime and not lang_tag:
+                    if self.provider_name == "AnimeWorld" and not lang_tag:
+                        lang_tag = "Telugu / Hindi / Tamil"
+                    elif self.is_anime and not lang_tag:
                         is_sub = bool(card.select_one(".tick-sub"))
                         is_dub = bool(card.select_one(".tick-dub"))
                         lang_tag = "Multi Audio" if (is_sub and is_dub) else ("Dubbed" if is_dub else "")
@@ -494,6 +496,8 @@ def _extract_servers_from_soup(soup: BeautifulSoup, page_url: str, provider_labe
             continue
         seen_urls.add(src)
         label = server_labels[idx] if idx < len(server_labels) else f"Server {len(servers) + 1}"
+        if "/dub-player/" in src.lower():
+            label = f"{label} (Telugu / Hindi / Tamil)"
         servers.append({
             "server_label": f"Server {len(servers) + 1}",
             "server_name": label,
@@ -503,6 +507,10 @@ def _extract_servers_from_soup(soup: BeautifulSoup, page_url: str, provider_labe
             "quality": "HD",
             "format": "EMBED",
         })
+    # Put /dub-player/ (Telugu/Hindi/Tamil audio selector) first so Telugu is ready immediately
+    servers.sort(key=lambda s: 0 if "/dub-player/" in s.get("embed_url", "").lower() else 1)
+    for idx, s in enumerate(servers):
+        s["server_label"] = f"Server {idx + 1}"
 
     for a_tag in soup.select("a[href]"):
         href = a_tag.get("href") or ""
@@ -649,7 +657,23 @@ async def fetch_external_page_details_and_servers(
                 logger.debug(f"Episode server fetch error for {ep_url_to_fetch}: {e}")
 
     lang_labels = " ".join(s.get("server_name", "") for s in servers)
-    lang_tag = detect_language_tag(raw_title + " " + lang_labels) or "Multi Audio"
+    lang_tag = detect_language_tag(raw_title + " " + lang_labels) or ("Telugu / Hindi / Tamil" if provider_label == "ANIMEWORLD" else "Multi Audio")
+    if provider_label == "ANIMEWORLD":
+        dubs_list = [
+            {"id": raw_id, "subject_id": raw_id, "language": "Telugu", "raw_language": "Telugu", "title": "Telugu", "is_current": True},
+            {"id": raw_id, "subject_id": raw_id, "language": "Hindi", "raw_language": "Hindi", "title": "Hindi", "is_current": False},
+            {"id": raw_id, "subject_id": raw_id, "language": "Tamil", "raw_language": "Tamil", "title": "Tamil", "is_current": False},
+            {"id": raw_id, "subject_id": raw_id, "language": "English", "raw_language": "English", "title": "English", "is_current": False},
+        ]
+    else:
+        dubs_list = [{
+            "id": raw_id,
+            "subject_id": raw_id,
+            "language": lang_tag,
+            "raw_language": lang_tag,
+            "title": lang_tag,
+            "is_current": True,
+        }]
     return {
         "id": raw_id,
         "title": title,
@@ -665,14 +689,7 @@ async def fetch_external_page_details_and_servers(
         "rating": "8.5",
         "poster_url": poster,
         "seasons": seasons,
-        "dubs": [{
-            "id": raw_id,
-            "subject_id": raw_id,
-            "language": lang_tag,
-            "raw_language": lang_tag,
-            "title": lang_tag,
-            "is_current": True,
-        }],
+        "dubs": dubs_list,
         "servers": servers,
         "active_dub_index": 0,
         "active_language": lang_tag,

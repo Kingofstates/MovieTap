@@ -171,6 +171,7 @@ const DOM = {
   playerBigPlayBtn: document.getElementById('playerBigPlayBtn'),
   playerSpinner: document.getElementById('playerSpinner'),
   playerControlsBar: document.getElementById('playerControlsBar'),
+  embedServerBar: document.getElementById('embedServerBar'),
   btnPlayerShare: document.getElementById('btnPlayerShare'),
   playerGestureLayer: document.getElementById('playerGestureLayer'),
   seekLeftIndicator: document.getElementById('seekLeftIndicator'),
@@ -994,10 +995,27 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null, keep
       }
     }
 
-    // Audio Dubs (Prioritize Telugu!)
+    // Audio Dubs (Prioritize Telugu! Also expose Telugu from merged AnimeWorld server if primary lacks it)
     const dubs = (details.dubs && details.dubs.length > 0)
-      ? details.dubs
+      ? [...details.dubs]
       : [{ id: details.id, title: details.title, language: 'Original Audio', is_current: true }];
+
+    const hasTeluguDub = dubs.some(d => (d.language || '').toLowerCase().includes('telugu'));
+    if (!hasTeluguDub && combinedServers.length > 0) {
+      const teluguSrv = combinedServers.find(s =>
+        (s.language_tag || '').toLowerCase().includes('telugu') ||
+        (s.provider || '').toLowerCase() === 'animeworld'
+      );
+      if (teluguSrv && String(teluguSrv.id) !== String(details.id)) {
+        dubs.unshift({
+          id: teluguSrv.id,
+          title: teluguSrv.raw_title || details.title,
+          language: `Telugu (${teluguSrv.provider || 'AnimeWorld'})`,
+          is_current: false,
+          is_server_switch: true
+        });
+      }
+    }
 
     let activeDub = null;
     if (targetDubId) {
@@ -1048,7 +1066,9 @@ function renderModalServers(servers, activeId) {
 
   DOM.modalServersGrid.innerHTML = servers.map(srv => {
     const isActive = state.activeServer && String(srv.id) === String(state.activeServer.id);
-    const subTag = srv.server_name || srv.provider || '';
+    const namePart = srv.server_name || srv.provider || '';
+    const langPart = (srv.language_tag && !namePart.toLowerCase().includes('telugu')) ? ` • ${srv.language_tag}` : '';
+    const subTag = `${namePart}${langPart}`;
     return `
       <button class="lang-chip ${isActive ? 'active' : ''}" data-server-id="${escapeHtml(srv.id)}">
         <i class="fa-solid fa-server"></i>
@@ -1107,14 +1127,21 @@ function renderAudioLanguageChips(dubs, activeDubId) {
 
 function selectDub(dub) {
   state.activeDub = dub;
+  if (dub.is_server_switch) {
+    state.itemServersMap[dub.id] = state.currentMergedServers;
+    showToast(`Switching to ${dub.language}...`);
+    openDetails(dub.id, false, null, true);
+    return;
+  }
+
   renderAudioLanguageChips(state.currentDetails.dubs || [dub], dub.id);
   updateModalPlayButton(dub.language);
   showToast(`Selected audio: ${dub.language}`);
 
   previewStreamsAndSubtitles(
     dub.id,
-    0,
-    0
+    state.currentDetails.is_series ? state.selectedSeason : 0,
+    state.currentDetails.is_series ? state.selectedEpisode : 0
   );
 }
 
@@ -1508,8 +1535,33 @@ function playStream(streamUrl, startTime = 0) {
     DOM.playerBigPlayBtn.classList.remove('visible');
     DOM.embedPlayerFrame.style.display = 'block';
     DOM.embedPlayerFrame.src = streamUrl;
+    if (DOM.embedServerBar) {
+      const embedStreams = (state.currentStreams || []).filter(s => s.format === 'EMBED');
+      if (embedStreams.length > 1) {
+        DOM.embedServerBar.style.display = 'flex';
+        DOM.embedServerBar.innerHTML = embedStreams.map((s, idx) => `
+          <button class="player-status-badge" data-embed-idx="${idx}" style="cursor:pointer;border:1px solid ${s.proxy_url === streamUrl ? '#f5c518' : 'rgba(255,255,255,0.25)'};background:${s.proxy_url === streamUrl ? 'rgba(245,197,24,0.2)' : 'rgba(0,0,0,0.6)'};color:#fff;">
+            <i class="fa-solid fa-server"></i> ${escapeHtml(s.source || `Server ${idx + 1}`)}
+          </button>
+        `).join('');
+        DOM.embedServerBar.querySelectorAll('button').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const chosen = embedStreams[parseInt(btn.getAttribute('data-embed-idx'), 10)];
+            if (chosen) {
+              state.activeStream = chosen;
+              playStream(chosen.proxy_url, 0);
+            }
+          });
+        });
+      } else {
+        DOM.embedServerBar.style.display = 'none';
+      }
+    }
     return;
   }
+
+  if (DOM.embedServerBar) DOM.embedServerBar.style.display = 'none';
 
   if (DOM.embedPlayerFrame) {
     DOM.embedPlayerFrame.style.display = 'none';
