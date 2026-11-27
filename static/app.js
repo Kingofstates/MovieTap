@@ -487,9 +487,13 @@ function initEventListeners() {
   }
 
   // Video Events
-  DOM.videoElement.addEventListener('timeupdate', updateVideoProgress);
+  DOM.videoElement.addEventListener('timeupdate', () => {
+    updateVideoProgress();
+    state.lastProgressWallTime = Date.now();
+  });
   DOM.videoElement.addEventListener('play', () => {
     state.isPlaying = true;
+    state.lastProgressWallTime = Date.now();
     DOM.btnPlayPause.innerHTML = '<i class="fa-solid fa-pause"></i>';
     DOM.playerBigPlayBtn.classList.remove('visible');
   });
@@ -501,18 +505,61 @@ function initEventListeners() {
   DOM.videoElement.addEventListener('waiting', () => {
     DOM.playerSpinner.classList.add('visible');
   });
+  DOM.videoElement.addEventListener('stalled', () => {
+    if (!DOM.videoElement.paused) {
+      DOM.playerSpinner.classList.add('visible');
+    }
+  });
   DOM.videoElement.addEventListener('canplay', () => {
     DOM.playerSpinner.classList.remove('visible');
+    state.lastProgressWallTime = Date.now();
   });
   DOM.videoElement.addEventListener('playing', () => {
     DOM.playerSpinner.classList.remove('visible');
+    state.lastProgressWallTime = Date.now();
+    state.streamRecoveryAttempts = 0;
+  });
+  DOM.videoElement.addEventListener('error', () => {
+    if (DOM.playerModal.classList.contains('active') && DOM.videoElement.getAttribute('src')) {
+      recoverStalledPlayback('Stream connection dropped. Reconnecting...');
+    }
   });
   DOM.videoElement.addEventListener('ended', handleVideoEnded);
 
   DOM.playerContainer.addEventListener('mousemove', resetControlsTimer);
   DOM.playerContainer.addEventListener('click', resetControlsTimer);
 
+  // Sync fullscreen button icon when Esc or system exits fullscreen
+  document.addEventListener('fullscreenchange', syncFullscreenIcon);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenIcon);
+
+  // Mobile / Browser hardware back button handling
+  window.addEventListener('popstate', handlePopState);
+
+  // Dismiss mobile long-press delete state when tapping elsewhere
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#continueWatchingGrid .media-card')) {
+      document.querySelectorAll('#continueWatchingGrid .media-card.show-remove').forEach(c => {
+        c.classList.remove('show-remove');
+      });
+    }
+  });
+
   document.addEventListener('keydown', handleKeyboardShortcuts);
+}
+
+function handlePopState() {
+  if (DOM.downloadModal && DOM.downloadModal.classList.contains('active')) {
+    closeDownloadModal();
+    return;
+  }
+  if (DOM.playerModal && DOM.playerModal.classList.contains('active')) {
+    closePlayer(true);
+    return;
+  }
+  if (DOM.detailsModal && DOM.detailsModal.classList.contains('active')) {
+    closeDetails(true);
+  }
 }
 
 // ----------------- Navigation & Scroll -----------------
@@ -744,6 +791,9 @@ async function executeSearch(query, provider = 'all') {
 
 // ----------------- Disney+ / Hotstar Details Modal -----------------
 async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
+  if (!autoPlay && (!history.state || history.state.view !== 'details')) {
+    history.pushState({ view: 'details', id: subjectId }, '', '#details');
+  }
   DOM.detailsModal.classList.add('active');
   DOM.modalTitle.textContent = "Loading...";
   DOM.modalDescription.textContent = "";
@@ -964,8 +1014,11 @@ async function fetchSubtitlesPreview(subjectId, resourceId) {
   }
 }
 
-function closeDetails() {
+function closeDetails(fromPopState = false) {
   DOM.detailsModal.classList.remove('active');
+  if (!fromPopState && history.state && history.state.view === 'details') {
+    history.replaceState({ view: 'home' }, '', window.location.pathname + window.location.search);
+  }
 }
 
 // ----------------- Download Modal & In-Browser Download -----------------
@@ -1100,8 +1153,20 @@ function executeDownload() {
 
 // ----------------- Disney+ / Hotstar Video Player -----------------
 async function startPlayback(media, dub, season = 0, episode = 0) {
-  closeDetails();
+  // Enter fullscreen synchronously inside user gesture before any await
   DOM.playerModal.classList.add('active');
+  enterPlayerFullscreen();
+
+  // Push or replace browser history so Back button returns to Home instead of exiting website
+  if (history.state && (history.state.view === 'details' || history.state.view === 'player')) {
+    history.replaceState({ view: 'player', id: media.id }, '', '#watch');
+  } else {
+    history.pushState({ view: 'player', id: media.id }, '', '#watch');
+  }
+
+  DOM.detailsModal.classList.remove('active');
+  state.streamRecoveryAttempts = 0;
+  startPlaybackStallWatchdog();
 
   // Default to Telugu if not specified
   let activeDub = dub || state.activeDub;
@@ -1547,9 +1612,12 @@ function switchQuality(newStream) {
 }
 
 // ----------------- Core Player Controls & Seekbar -----------------
-function closePlayer() {
+function closePlayer(fromPopState = false) {
   saveCurrentProgress();
   clearTimeout(state.playbackStallTimeout);
+  stopPlaybackStallWatchdog();
+  exitPlayerFullscreen();
+
   if (window.dashPlayer) {
     try {
       window.dashPlayer.reset();
@@ -1563,9 +1631,66 @@ function closePlayer() {
   DOM.videoElement.load();
   DOM.subtitleOverlay.textContent = '';
   DOM.playerModal.classList.remove('active');
+  DOM.detailsModal.classList.remove('active');
   closeAudioSubDrawer();
   closeAllDropdowns();
   renderContinueWatching();
+
+  if (!fromPopState && history.state && (history.state.view === 'player' || history.state.view === 'details')) {
+    history.replaceState({ view: 'home' }, '', window.location.pathname + window.location.search);
+  }
+}
+
+// ----------------- Mid-Playback Stall / 7-Min Token Recovery -----------------
+function startPlaybackStallWatchdog() {
+  stopPlaybackStallWatchdog();
+  state.lastProgressWallTime = Date.now();
+  state.stallWatchdogInterval = setInterval(() => {
+    if (!DOM.playerModal.classList.contains('active')) return;
+    if (!DOM.videoElement || DOM.videoElement.paused || DOM.videoElement.ended) {
+      state.lastProgressWallTime = Date.now();
+      return;
+    }
+    const stalledMs = Date.now() - (state.lastProgressWallTime || Date.now());
+    if (stalledMs > 12000 && !state.isRecoveringStream) {
+      recoverStalledPlayback('Refreshing stream connection...');
+    }
+  }, 2500);
+}
+
+function stopPlaybackStallWatchdog() {
+  if (state.stallWatchdogInterval) {
+    clearInterval(state.stallWatchdogInterval);
+    state.stallWatchdogInterval = null;
+  }
+  state.isRecoveringStream = false;
+}
+
+async function recoverStalledPlayback(reasonMsg) {
+  if (state.isRecoveringStream || !state.currentDetails || !state.activeDub) return;
+  if ((state.streamRecoveryAttempts || 0) >= 4) return;
+
+  state.isRecoveringStream = true;
+  state.streamRecoveryAttempts = (state.streamRecoveryAttempts || 0) + 1;
+  const resumeAt = DOM.videoElement.currentTime || 0;
+
+  try {
+    showToast(reasonMsg || 'Reconnecting stream...');
+    const res = await fetch(`/api/streams?id=${state.activeDub.id}&season=0&episode=0`);
+    const data = await res.json();
+    if (data.success && data.streams && data.streams.length > 0) {
+      state.currentStreams = data.streams;
+      const prevQuality = state.activeStream ? state.activeStream.quality : '';
+      const freshStream = data.streams.find(s => s.quality === prevQuality) || data.streams[0];
+      state.activeStream = freshStream;
+      playStream(freshStream.proxy_url, resumeAt);
+      state.lastProgressWallTime = Date.now();
+    }
+  } catch (err) {
+    console.warn('Stream recovery failed:', err);
+  } finally {
+    state.isRecoveringStream = false;
+  }
 }
 
 // ----------------- YouTube Style Screen Actions & Seek System -----------------
@@ -1794,15 +1919,59 @@ function togglePictureInPicture() {
   }
 }
 
-function toggleFullscreen() {
-  if (!document.fullscreenElement) {
-    DOM.playerContainer.requestFullscreen().catch(err => {
-      console.warn("Fullscreen request error:", err);
+function getFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement;
+}
+
+function enterPlayerFullscreen() {
+  if (!DOM.playerContainer || getFullscreenElement()) return;
+  const reqFs = DOM.playerContainer.requestFullscreen
+    || DOM.playerContainer.webkitRequestFullscreen
+    || DOM.playerContainer.mozRequestFullScreen
+    || DOM.playerContainer.msRequestFullscreen;
+  if (reqFs) {
+    Promise.resolve(reqFs.call(DOM.playerContainer)).then(() => {
+      if (window.innerWidth <= 768 && screen.orientation && screen.orientation.lock) {
+        screen.orientation.lock('landscape').catch(() => {});
+      }
+      syncFullscreenIcon();
+    }).catch(err => {
+      console.warn("Fullscreen request skipped:", err);
     });
+  }
+}
+
+function exitPlayerFullscreen() {
+  if (screen.orientation && screen.orientation.unlock) {
+    try { screen.orientation.unlock(); } catch (e) {}
+  }
+  if (!getFullscreenElement()) {
+    syncFullscreenIcon();
+    return;
+  }
+  const exitFs = document.exitFullscreen
+    || document.webkitExitFullscreen
+    || document.mozCancelFullScreen
+    || document.msExitFullscreen;
+  if (exitFs) {
+    Promise.resolve(exitFs.call(document)).then(syncFullscreenIcon).catch(() => syncFullscreenIcon());
+  }
+}
+
+function syncFullscreenIcon() {
+  if (!DOM.btnFullscreen) return;
+  if (getFullscreenElement()) {
     DOM.btnFullscreen.innerHTML = '<i class="fa-solid fa-compress"></i>';
   } else {
-    document.exitFullscreen();
     DOM.btnFullscreen.innerHTML = '<i class="fa-solid fa-expand"></i>';
+  }
+}
+
+function toggleFullscreen() {
+  if (!getFullscreenElement()) {
+    enterPlayerFullscreen();
+  } else {
+    exitPlayerFullscreen();
   }
 }
 
@@ -1985,6 +2154,9 @@ function renderContinueWatching() {
       <div class="media-card" data-id="${h.id}">
         <div class="poster-wrapper">
           <img class="poster-img" src="${h.poster_url || '/static/placeholder.jpg'}" alt="${escapeHtml(h.title)}" onerror="this.src='https://placehold.co/300x450/151a27/9da8b6?text=No+Poster'">
+          <button class="history-remove-btn" data-id="${h.id}" title="Remove from Watch History" aria-label="Remove from Watch History">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
           <div class="card-play-overlay">
             <div class="card-play-btn"><i class="fa-solid fa-play"></i></div>
           </div>
@@ -2004,16 +2176,93 @@ function renderContinueWatching() {
   }).join('');
 
   DOM.continueWatchingGrid.querySelectorAll('.media-card').forEach(card => {
-    card.addEventListener('click', () => {
-      const id = card.getAttribute('data-id');
+    const id = card.getAttribute('data-id');
+    const removeBtn = card.querySelector('.history-remove-btn');
+    let longPressTimer = null;
+    let longPressTriggered = false;
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    if (removeBtn) {
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        removeHistoryItem(id);
+      });
+    }
+
+    // Mobile press-and-hold (long press) to reveal X delete button
+    card.addEventListener('touchstart', (e) => {
+      if (e.target.closest('.history-remove-btn')) return;
+      longPressTriggered = false;
+      if (e.touches && e.touches[0]) {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      }
+      longPressTimer = setTimeout(() => {
+        longPressTriggered = true;
+        document.querySelectorAll('#continueWatchingGrid .media-card.show-remove').forEach(c => {
+          if (c !== card) c.classList.remove('show-remove');
+        });
+        card.classList.add('show-remove');
+        if (navigator.vibrate) navigator.vibrate(30);
+        showToast('Tap × to remove from history');
+      }, 450);
+    }, { passive: true });
+
+    card.addEventListener('touchmove', (e) => {
+      if (!longPressTimer || !e.touches || !e.touches[0]) return;
+      const dx = Math.abs(e.touches[0].clientX - touchStartX);
+      const dy = Math.abs(e.touches[0].clientY - touchStartY);
+      if (dx > 10 || dy > 10) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    }, { passive: true });
+
+    const cancelLongPress = () => {
+      if (longPressTimer) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+    card.addEventListener('touchend', cancelLongPress);
+    card.addEventListener('touchcancel', cancelLongPress);
+    card.addEventListener('contextmenu', (e) => {
+      if (window.innerWidth <= 768) e.preventDefault();
+    });
+
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.history-remove-btn')) return;
+      if (longPressTriggered) {
+        longPressTriggered = false;
+        e.preventDefault();
+        return;
+      }
+      if (card.classList.contains('show-remove')) {
+        card.classList.remove('show-remove');
+        return;
+      }
       openDetails(id, true);
     });
   });
 }
 
+function removeHistoryItem(id) {
+  const target = state.watchHistory.find(h => String(h.id) === String(id));
+  state.watchHistory = state.watchHistory.filter(h => String(h.id) !== String(id));
+  localStorage.setItem('room206_history', JSON.stringify(state.watchHistory));
+  localStorage.setItem('movietap_history', JSON.stringify(state.watchHistory));
+  renderContinueWatching();
+  if (target) {
+    showToast(`Removed "${target.title}" from Watch History`);
+  }
+}
+
 function clearHistory() {
   if (confirm("Clear your watch history?")) {
     state.watchHistory = [];
+    localStorage.removeItem('room206_history');
     localStorage.removeItem('movietap_history');
     localStorage.removeItem('moviebox_history');
     renderContinueWatching();

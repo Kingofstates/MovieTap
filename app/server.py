@@ -60,7 +60,7 @@ def get_http_client() -> httpx.AsyncClient:
     global http_client
     if http_client is None or http_client.is_closed:
         http_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=60.0),
+            timeout=httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=60.0),
             follow_redirects=True,
             limits=httpx.Limits(max_keepalive_connections=50, max_connections=200)
         )
@@ -820,12 +820,67 @@ async def stream_proxy(
         if range_header and status_code == 200:
             status_code = 206
 
-        async def stream_generator():
+        # Determine starting byte offset and expected length for resilient auto-reconnect
+        start_byte = 0
+        if range_header:
+            m_range = re.search(r"bytes=(\d+)-", range_header)
+            if m_range:
+                start_byte = int(m_range.group(1))
+        elif "content-range" in upstream_resp.headers:
+            m_cr = re.search(r"bytes\s+(\d+)-", upstream_resp.headers["content-range"])
+            if m_cr:
+                start_byte = int(m_cr.group(1))
+
+        expected_len = None
+        if "content-length" in upstream_resp.headers:
             try:
-                async for chunk in upstream_resp.aiter_bytes(chunk_size=64 * 1024):
-                    yield chunk
-            finally:
+                expected_len = int(upstream_resp.headers["content-length"])
+            except ValueError:
+                expected_len = None
+
+        async def stream_generator():
+            nonlocal upstream_resp
+            bytes_sent = 0
+            retries = 0
+            max_retries = 6
+
+            while True:
+                try:
+                    async for chunk in upstream_resp.aiter_bytes(chunk_size=64 * 1024):
+                        bytes_sent += len(chunk)
+                        yield chunk
+                    # Completed cleanly if we have no expected_len or reached expected_len
+                    if expected_len is None or bytes_sent >= expected_len:
+                        break
+                    raise httpx.RemoteProtocolError("Upstream closed stream prematurely")
+                except (httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ConnectError, httpx.StreamError) as stream_err:
+                    await upstream_resp.aclose()
+                    if retries >= max_retries:
+                        logger.warning(f"Stream exhausted retries at offset {start_byte + bytes_sent}: {stream_err}")
+                        break
+                    retries += 1
+                    resume_offset = start_byte + bytes_sent
+                    logger.info(f"Upstream stream interrupted at byte {resume_offset}, reconnecting (attempt {retries}/{max_retries})...")
+                    await asyncio.sleep(0.3)
+                    reconnect_headers = dict(req_headers)
+                    reconnect_headers["Range"] = f"bytes={resume_offset}-"
+                    try:
+                        r_req = h_client.build_request("GET", url, headers=reconnect_headers)
+                        upstream_resp = await h_client.send(r_req, stream=True)
+                        if upstream_resp.status_code not in (200, 206):
+                            logger.warning(f"Upstream reconnect returned HTTP {upstream_resp.status_code}")
+                            await upstream_resp.aclose()
+                            break
+                    except Exception as conn_err:
+                        logger.warning(f"Upstream reconnect failed: {conn_err}")
+                        break
+                finally:
+                    if retries == 0 or expected_len is None or bytes_sent >= expected_len:
+                        pass
+            try:
                 await upstream_resp.aclose()
+            except Exception:
+                pass
 
         return StreamingResponse(
             stream_generator(),
