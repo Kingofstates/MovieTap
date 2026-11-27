@@ -328,49 +328,17 @@ class GenericWebScraper:
         return []
 
 
-async def fetch_external_page_details_and_servers(http_client: httpx.AsyncClient, raw_id: str) -> dict:
-    """
-    Scrape full metadata (synopsis, genres, poster, seasons/episodes) AND all embedded stream servers
-    (e.g. WatchAnimeWorld Server 1 MultiCloud, Server 2 Abyss, Toonstream, 5MovieRulz, Animerulz, etc.).
-    """
-    prefix, encoded_url = raw_id.split("_", 1)
-    target_url = urllib.parse.unquote(encoded_url)
-    provider_label = prefix.upper()
-
-    res = await http_client.get(target_url, headers=BROWSER_HEADERS, timeout=7.0, follow_redirects=True)
-    res.raise_for_status()
-    soup = BeautifulSoup(res.text, "html.parser")
-
-    title_el = soup.select_one("h1.entry-title, h1.title, h1, .film-name, .heading-name")
-    raw_title = title_el.get_text(strip=True) if title_el else (soup.title.string if soup.title else "Movie")
-    title = clean_title(raw_title)
-
-    desc_el = soup.select_one(".entry-content p, .description, .synopsis, .film-description, .overview, meta[name='description']")
-    description = ""
-    if desc_el:
-        description = desc_el.get("content", "") if desc_el.name == "meta" else desc_el.get_text(strip=True)
-
-    poster_el = soup.select_one("meta[property='og:image'], .poster img, .film-poster img, .entry-content img")
-    poster = ""
-    if poster_el:
-        poster = poster_el.get("content") or poster_el.get("data-src") or poster_el.get("src") or ""
-
-    genres = [g.get_text(strip=True) for g in soup.select(".genres a, .genre a, a[rel='category tag'], .m-genres a") if g.get_text(strip=True)]
-    if not genres:
-        genres = ["Cinema"]
-
-    # Extract all embedded servers (WatchAnimeWorld: ul.aa-tbs-video li, .video-options a, iframe, etc.)
+def _extract_servers_from_soup(soup: BeautifulSoup, page_url: str, provider_label: str) -> List[dict]:
+    """Extract all embedded iframe servers and direct MP4/HLS links from a movie or episode page."""
     servers = []
     seen_urls = set()
 
-    # 1. Server labels from WatchAnimeWorld / Torofilm / Dooplay tabs
     server_labels = []
     for li in soup.select("ul.aa-tbs-video li, .video-options a, .server-list li, .servers-list li, [data-server]"):
         txt = li.get_text(" ", strip=True)
         if txt:
             server_labels.append(txt)
 
-    # 2. All iframes on the page
     iframes = soup.select("iframe")
     for idx, ifr in enumerate(iframes):
         src = ifr.get("data-src") or ifr.get("src") or ""
@@ -379,7 +347,7 @@ async def fetch_external_page_details_and_servers(http_client: httpx.AsyncClient
         if src.startswith("//"):
             src = "https:" + src
         elif src.startswith("/"):
-            parsed = urllib.parse.urlparse(target_url)
+            parsed = urllib.parse.urlparse(page_url)
             src = f"{parsed.scheme}://{parsed.netloc}{src}"
         if src in seen_urls:
             continue
@@ -395,7 +363,6 @@ async def fetch_external_page_details_and_servers(http_client: httpx.AsyncClient
             "format": "EMBED",
         })
 
-    # 3. Direct MP4/M3U8/download links if present (e.g., 5MovieRulz / 4KHDHub)
     for a_tag in soup.select("a[href]"):
         href = a_tag.get("href") or ""
         low_h = href.lower()
@@ -418,24 +385,130 @@ async def fetch_external_page_details_and_servers(http_client: httpx.AsyncClient
                 "quality": quality,
                 "format": "MP4" if ".mp4" in low_h else ("HLS" if ".m3u8" in low_h else "EMBED"),
             })
+    return servers
 
-    # 4. Extract episodes if series page
-    seasons = []
-    ep_links = []
-    for a_ep in soup.select(".episodes-list a, .episodios a, ul.eplist a, a[href*='/episode/']"):
+
+def _parse_episodes_from_html(html_text: str, base_origin: str) -> List[dict]:
+    ep_soup = BeautifulSoup(html_text, "html.parser")
+    eps = []
+    seen_ep_urls = set()
+    for a_ep in ep_soup.select("a[href*='/episode/'], .episodes-list a, .episodios a, ul.eplist a"):
         ep_href = a_ep.get("href") or ""
-        ep_txt = a_ep.get_text(strip=True) or f"Ep {len(ep_links) + 1}"
-        if ep_href:
-            ep_links.append({
-                "episode": len(ep_links) + 1,
-                "title": ep_txt[:40],
-                "url": ep_href,
-            })
-    is_series = bool(ep_links) or "/series/" in target_url.lower()
-    if ep_links:
-        seasons.append({"season": 1, "episodes": ep_links[:100]})
+        if not ep_href or "/episode/" not in ep_href.lower():
+            continue
+        if ep_href.startswith("/"):
+            ep_href = base_origin + ep_href
+        if ep_href in seen_ep_urls:
+            continue
+        seen_ep_urls.add(ep_href)
+        ep_match = re.search(r"(\d+)x(\d+)", ep_href)
+        ep_num = int(ep_match.group(2)) if ep_match else (len(eps) + 1)
+        ep_txt = a_ep.get_text(" ", strip=True) or f"Episode {ep_num}"
+        eps.append({
+            "episode": ep_num,
+            "title": ep_txt[:40] or f"Episode {ep_num}",
+            "url": ep_href,
+        })
+    eps.sort(key=lambda x: x["episode"])
+    return eps
 
-    lang_tag = detect_language_tag(raw_title + " " + " ".join(server_labels)) or "Multi Audio"
+
+async def fetch_external_page_details_and_servers(
+    http_client: httpx.AsyncClient, raw_id: str, season: int = 0, episode: int = 0
+) -> dict:
+    """
+    Scrape full metadata (synopsis, genres, poster, multi-season episodes via AJAX) AND all embedded stream servers
+    (e.g. WatchAnimeWorld Server 1 MultiCloud, Server 2 Abyss, Toonstream, 5MovieRulz, Animerulz, etc.).
+    """
+    prefix, encoded_url = raw_id.split("_", 1)
+    target_url = urllib.parse.unquote(encoded_url)
+    provider_label = prefix.upper()
+    parsed_target = urllib.parse.urlparse(target_url)
+    base_origin = f"{parsed_target.scheme}://{parsed_target.netloc}"
+
+    res = await http_client.get(target_url, headers=BROWSER_HEADERS, timeout=7.0, follow_redirects=True)
+    res.raise_for_status()
+    soup = BeautifulSoup(res.text, "html.parser")
+
+    title_el = soup.select_one("h1.entry-title, h1.title, h1, .film-name, .heading-name")
+    raw_title = title_el.get_text(strip=True) if title_el else (soup.title.string if soup.title else "Movie")
+    title = clean_title(raw_title)
+
+    desc_el = soup.select_one(".entry-content p, .description, .synopsis, .film-description, .overview, meta[name='description']")
+    description = ""
+    if desc_el:
+        description = desc_el.get("content", "") if desc_el.name == "meta" else desc_el.get_text(strip=True)
+
+    poster_el = soup.select_one("meta[property='og:image'], .poster img, .film-poster img, .entry-content img")
+    poster = ""
+    if poster_el:
+        poster = poster_el.get("content") or poster_el.get("data-src") or poster_el.get("src") or ""
+
+    genres = [g.get_text(strip=True) for g in soup.select(".genres a, .genre a, a[rel='category tag'], .m-genres a, a[rel=tag]") if g.get_text(strip=True)]
+    if not genres:
+        genres = ["Cinema"]
+
+    # Extract seasons (support WatchAnimeWorld / Torofilm AJAX season selector)
+    seasons = []
+    season_btns = soup.select("[data-season][data-post]")
+    if season_btns:
+        seen_s = set()
+        season_tasks = []
+        season_nums = []
+        for btn in season_btns:
+            s_val = btn.get("data-season")
+            p_val = btn.get("data-post")
+            if s_val and p_val and s_val.isdigit() and s_val not in seen_s:
+                seen_s.add(s_val)
+                season_nums.append(int(s_val))
+                season_tasks.append(
+                    http_client.post(
+                        f"{base_origin}/wp-admin/admin-ajax.php",
+                        data={"action": "action_select_season", "season": s_val, "post": p_val},
+                        headers=BROWSER_HEADERS,
+                        timeout=5.0,
+                    )
+                )
+        ajax_resps = await asyncio.gather(*season_tasks, return_exceptions=True)
+        for s_num, ajax_r in zip(season_nums, ajax_resps):
+            if hasattr(ajax_r, "status_code") and ajax_r.status_code == 200:
+                eps = _parse_episodes_from_html(ajax_r.text, base_origin)
+                if eps:
+                    seasons.append({"season": s_num, "episodes": eps})
+        seasons.sort(key=lambda s: s["season"])
+
+    if not seasons:
+        fallback_eps = _parse_episodes_from_html(res.text, base_origin)
+        if fallback_eps:
+            seasons.append({"season": 1, "episodes": fallback_eps[:100]})
+
+    is_series = bool(seasons) or "/series/" in target_url.lower()
+
+    # Extract servers from current page, OR from target episode page if series
+    servers = _extract_servers_from_soup(soup, target_url, provider_label)
+    if is_series and seasons:
+        ep_url_to_fetch = None
+        if season > 0 and episode > 0:
+            s_obj = next((s for s in seasons if s["season"] == season), seasons[0])
+            ep_obj = next((e for e in s_obj["episodes"] if e["episode"] == episode), s_obj["episodes"][0] if s_obj["episodes"] else None)
+            if ep_obj:
+                ep_url_to_fetch = ep_obj["url"]
+        elif not servers and seasons[0]["episodes"]:
+            ep_url_to_fetch = seasons[0]["episodes"][0]["url"]
+
+        if ep_url_to_fetch:
+            try:
+                ep_r = await http_client.get(ep_url_to_fetch, headers=BROWSER_HEADERS, timeout=6.0, follow_redirects=True)
+                if ep_r.status_code == 200:
+                    ep_soup = BeautifulSoup(ep_r.text, "html.parser")
+                    ep_servers = _extract_servers_from_soup(ep_soup, ep_url_to_fetch, provider_label)
+                    if ep_servers:
+                        servers = ep_servers
+            except Exception as e:
+                logger.debug(f"Episode server fetch error for {ep_url_to_fetch}: {e}")
+
+    lang_labels = " ".join(s.get("server_name", "") for s in servers)
+    lang_tag = detect_language_tag(raw_title + " " + lang_labels) or "Multi Audio"
     return {
         "id": raw_id,
         "title": title,

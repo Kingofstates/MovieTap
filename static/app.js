@@ -44,7 +44,9 @@ const state = {
   watchHistory: JSON.parse(localStorage.getItem('room206_history') || localStorage.getItem('movietap_history') || localStorage.getItem('moviebox_history') || '[]'),
   watchlist: JSON.parse(localStorage.getItem('room206_watchlist') || localStorage.getItem('movietap_watchlist') || localStorage.getItem('moviebox_watchlist') || '[]'),
   itemServersMap: {},
+  currentMergedServers: [],
   activeServer: null,
+  playbackSessionId: 0,
   searchTimeout: null,
   controlsTimeout: null,
   wallpaperIndex: 0,
@@ -491,12 +493,17 @@ function initEventListeners() {
     DOM.playerSpinner.classList.remove('visible');
     state.lastProgressWallTime = Date.now();
   });
+  DOM.videoElement.addEventListener('loadeddata', () => {
+    DOM.playerSpinner.classList.remove('visible');
+    state.lastProgressWallTime = Date.now();
+  });
   DOM.videoElement.addEventListener('playing', () => {
     DOM.playerSpinner.classList.remove('visible');
     state.lastProgressWallTime = Date.now();
     state.streamRecoveryAttempts = 0;
   });
   DOM.videoElement.addEventListener('error', () => {
+    DOM.playerSpinner.classList.remove('visible');
     if (DOM.playerModal.classList.contains('active') && DOM.videoElement.getAttribute('src')) {
       recoverStalledPlayback('Stream connection dropped. Reconnecting...');
     }
@@ -839,8 +846,8 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
       ? '<i class="fa-solid fa-bookmark"></i> In Watchlist'
       : '<i class="fa-regular fa-bookmark"></i> Add to Watchlist';
 
-    // Multi-Server Selector (Merged servers across sites + internal page servers like MultiCloud/Abyss)
-    const mergedServers = state.itemServersMap[subjectId] || [];
+    // Multi-Server Selector (Preserve merged servers across sites + internal episode/movie servers)
+    const mergedServers = state.itemServersMap[subjectId] || state.currentMergedServers || [];
     const internalServers = details.servers || [];
     const combinedServers = [];
     const seenSrvIds = new Set();
@@ -853,6 +860,7 @@ async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
         });
       }
     });
+    state.currentMergedServers = combinedServers;
     renderModalServers(combinedServers, subjectId);
 
     // TV / Anime Series Season & Episode Selector
@@ -946,6 +954,7 @@ function renderModalServers(servers, activeId) {
         await previewStreamsAndSubtitles(srvId, 0, 0);
         state.activeDub = { id: srvId, language: state.activeDub ? state.activeDub.language : 'Original Audio' };
       } else {
+        state.itemServersMap[srvId] = servers;
         openDetails(srvId, false);
       }
     });
@@ -1230,7 +1239,18 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
   }
 
   DOM.detailsModal.classList.remove('active');
+  state.playbackSessionId = (state.playbackSessionId || 0) + 1;
+  const mySessionId = state.playbackSessionId;
   state.streamRecoveryAttempts = 0;
+  state.isRecoveringStream = false;
+  state.currentStreams = [];
+  state.activeStream = null;
+  if (window.dashPlayer) {
+    try { window.dashPlayer.reset(); } catch (e) {}
+    window.dashPlayer = null;
+  }
+  DOM.videoElement.pause();
+  DOM.videoElement.removeAttribute('src');
   startPlaybackStallWatchdog();
 
   // Default to Telugu if not specified
@@ -1271,7 +1291,9 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
     const sNum = media.is_series ? season : 0;
     const epNum = media.is_series ? episode : 0;
     const res = await fetch(`/api/streams?id=${activeDub.id}&season=${sNum}&episode=${epNum}`);
+    if (mySessionId !== state.playbackSessionId) return;
     const data = await res.json();
+    if (mySessionId !== state.playbackSessionId) return;
     if (!data.success || data.streams.length === 0) {
       throw new Error(`No streams available for "${activeDub.language}". Try another audio track.`);
     }
@@ -1291,6 +1313,7 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
     playStream(topStream.proxy_url, resumeTime);
 
   } catch (err) {
+    if (mySessionId !== state.playbackSessionId) return;
     console.error('Playback error:', err);
     DOM.playerSpinner.classList.remove('visible');
     showToast(`Playback Error: ${err.message}`);
@@ -1451,10 +1474,18 @@ function playStream(streamUrl, startTime = 0) {
     window.dashPlayer = player;
   } else {
     DOM.videoElement.src = streamUrl;
-    DOM.videoElement.currentTime = startTime;
+    if (startTime > 0) {
+      const seekOnMeta = () => {
+        DOM.videoElement.removeEventListener('loadedmetadata', seekOnMeta);
+        try { DOM.videoElement.currentTime = startTime; } catch (e) {}
+      };
+      DOM.videoElement.addEventListener('loadedmetadata', seekOnMeta);
+    }
 
     DOM.videoElement.play().catch(err => {
+      if (err && err.name === 'AbortError') return;
       console.warn("Autoplay blocked or awaiting gesture:", err);
+      DOM.playerSpinner.classList.remove('visible');
       DOM.playerBigPlayBtn.classList.add('visible');
     });
   }
@@ -1702,10 +1733,12 @@ function switchQuality(newStream) {
 
 // ----------------- Core Player Controls & Seekbar -----------------
 function closePlayer(fromPopState = false) {
+  state.playbackSessionId = (state.playbackSessionId || 0) + 1;
   saveCurrentProgress();
   clearTimeout(state.playbackStallTimeout);
   stopPlaybackStallWatchdog();
   exitPlayerFullscreen();
+  DOM.playerSpinner.classList.remove('visible');
 
   if (window.dashPlayer) {
     try {
@@ -1765,14 +1798,19 @@ async function recoverStalledPlayback(reasonMsg) {
   if (state.isRecoveringStream || !state.currentDetails || !state.activeDub) return;
   if ((state.streamRecoveryAttempts || 0) >= 4) return;
 
+  const mySessionId = state.playbackSessionId;
   state.isRecoveringStream = true;
   state.streamRecoveryAttempts = (state.streamRecoveryAttempts || 0) + 1;
   const resumeAt = DOM.videoElement.currentTime || 0;
 
   try {
     showToast(reasonMsg || 'Reconnecting stream...');
-    const res = await fetch(`/api/streams?id=${state.activeDub.id}&season=0&episode=0`);
+    const sNum = state.currentDetails.is_series ? state.selectedSeason : 0;
+    const epNum = state.currentDetails.is_series ? state.selectedEpisode : 0;
+    const res = await fetch(`/api/streams?id=${state.activeDub.id}&season=${sNum}&episode=${epNum}`);
+    if (mySessionId !== state.playbackSessionId) return;
     const data = await res.json();
+    if (mySessionId !== state.playbackSessionId) return;
     if (data.success && data.streams && data.streams.length > 0) {
       state.currentStreams = data.streams;
       const prevQuality = state.activeStream ? state.activeStream.quality : '';

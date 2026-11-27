@@ -387,7 +387,7 @@ async def get_streams(id: str = Query(...), season: int = 0, episode: int = 0):
             dramachi = DramachiProvider(get_http_client())
             raw_streams = await dramachi.get_streams(id, season=season, episode=episode)
         elif id.startswith(EXTERNAL_PREFIXES):
-            ext_details = await fetch_external_page_details_and_servers(get_http_client(), id)
+            ext_details = await fetch_external_page_details_and_servers(get_http_client(), id, season=season, episode=episode)
             raw_streams = []
             for srv in (ext_details.get("servers") or []):
                 is_embed = srv.get("format") == "EMBED"
