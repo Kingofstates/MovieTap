@@ -270,10 +270,23 @@ class DramachiProvider:
             if is_series and isinstance(seasons_data, dict):
                 s_idx = 1
                 for s_key in sorted(seasons_data.keys()):
-                    seasons.append({
-                        "season": s_idx,
-                        "episodes": [{"episode": ep, "title": f"Episode {ep}"} for ep in range(1, 13)]
-                    })
+                    versions = (seasons_data[s_key] or {}).get("versions") or []
+                    rip = versions[0].get("rip") if versions else s_key
+                    ep_list = []
+                    try:
+                        ep_url = f"{self.BASE_URL}?interface=eplist&season={urllib.parse.quote(str(rip))}&id={clean_id}"
+                        ep_res = await self.http_client.get(ep_url, timeout=5.0)
+                        if ep_res.status_code == 200:
+                            ep_list = (ep_res.json() or {}).get("episode_list") or []
+                    except Exception:
+                        ep_list = []
+
+                    ep_count = len(ep_list) if ep_list else int((seasons_data[s_key] or {}).get("total_episodes") or 12)
+                    episodes = []
+                    for ep_i in range(1, max(1, ep_count) + 1):
+                        ep_title = (ep_list[ep_i - 1].get("title") if ep_i - 1 < len(ep_list) else None) or f"Episode {ep_i}"
+                        episodes.append({"episode": ep_i, "title": ep_title})
+                    seasons.append({"season": s_idx, "episodes": episodes})
                     s_idx += 1
 
             return {
@@ -460,9 +473,11 @@ def _extract_servers_from_soup(soup: BeautifulSoup, page_url: str, provider_labe
     seen_urls = set()
 
     server_labels = []
-    for li in soup.select("ul.aa-tbs-video li, .video-options a, .server-list li, .servers-list li, [data-server]"):
+    seen_labels = set()
+    for li in soup.select("ul.aa-tbs-video > li, .video-options > a, .server-list > li, .servers-list > li, [data-server]"):
         txt = li.get_text(" ", strip=True)
-        if txt:
+        if txt and txt not in seen_labels:
+            seen_labels.add(txt)
             server_labels.append(txt)
 
     iframes = soup.select("iframe")
@@ -739,6 +754,26 @@ class SearchAggregator:
                 flat_items.extend(res)
 
         combined = merge_and_deduplicate_items(flat_items)
-        # Sort: MovieBox primary, then others, preserving relevance
-        combined.sort(key=lambda x: (0 if x.get("provider") == "MovieBox" else 1))
+
+        q_low = query.strip().lower()
+        q_norm = normalize_merge_key(query)
+        word_re = re.compile(r"\b" + re.escape(q_low) + r"\b") if q_low else None
+
+        def relevance_key(item: dict):
+            t_low = (item.get("title") or "").lower()
+            t_norm = normalize_merge_key(item.get("title") or "")
+            if t_norm == q_norm or t_low == q_low:
+                rank = 0
+            elif t_low.startswith(q_low):
+                rank = 1
+            elif word_re and word_re.search(t_low):
+                rank = 2
+            else:
+                rank = 3
+            # Within same relevance tier, prefer items with posters and primary MovieBox/AnimeWorld
+            has_poster = 0 if item.get("poster_url") else 1
+            prov_rank = 0 if item.get("provider") in ("MovieBox", "AnimeWorld") else 1
+            return (rank, has_poster, prov_rank)
+
+        combined.sort(key=relevance_key)
         return combined

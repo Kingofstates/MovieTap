@@ -43,6 +43,8 @@ const state = {
   activeCaption: null,
   watchHistory: JSON.parse(localStorage.getItem('room206_history') || localStorage.getItem('movietap_history') || localStorage.getItem('moviebox_history') || '[]'),
   watchlist: JSON.parse(localStorage.getItem('room206_watchlist') || localStorage.getItem('movietap_watchlist') || localStorage.getItem('moviebox_watchlist') || '[]'),
+  searchHistory: JSON.parse(localStorage.getItem('room206_search_history') || '[]'),
+  isScrubbing: false,
   itemServersMap: {},
   currentMergedServers: [],
   activeServer: null,
@@ -303,7 +305,7 @@ function initEventListeners() {
       } else if (filter === 'movie') {
         loadTab('movies', true);
       } else if (filter === 'series') {
-        loadTab('movies', true);
+        loadTab('series', true);
       } else if (filter === 'anime') {
         loadTab('anime', true);
       } else if (filter === 'telugu') {
@@ -315,6 +317,9 @@ function initEventListeners() {
 
   // Search input & autocomplete (always searches all engines)
   if (DOM.searchInput) {
+    DOM.searchInput.addEventListener('focus', () => {
+      if (!DOM.searchInput.value.trim()) renderSearchHistoryDropdown();
+    });
     DOM.searchInput.addEventListener('input', handleSearchInput);
     DOM.searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -457,11 +462,16 @@ function initEventListeners() {
     DOM.playerTopBar.addEventListener('click', (e) => e.stopPropagation());
   }
 
-  // Progress Seekbar
-  DOM.progressContainer.addEventListener('click', seekToPosition);
+  // Progress Seekbar (Click + Mouse/Touch Drag Scrubbing)
+  DOM.progressContainer.addEventListener('mousedown', startProgressScrub);
+  DOM.progressContainer.addEventListener('touchstart', startProgressScrub, { passive: false });
+  document.addEventListener('mousemove', moveProgressScrub);
+  document.addEventListener('touchmove', moveProgressScrub, { passive: false });
+  document.addEventListener('mouseup', endProgressScrub);
+  document.addEventListener('touchend', endProgressScrub);
   DOM.progressContainer.addEventListener('mousemove', handleProgressHover);
   DOM.progressContainer.addEventListener('mouseleave', () => {
-    DOM.progressHoverTime.style.display = 'none';
+    if (!state.isScrubbing) DOM.progressHoverTime.style.display = 'none';
   });
 
   // Audio & Subtitles Drawer
@@ -753,7 +763,11 @@ function handleSearchInput() {
   DOM.searchClear.style.display = query ? 'block' : 'none';
 
   clearTimeout(state.searchTimeout);
-  if (!query || query.length < 2) {
+  if (!query) {
+    renderSearchHistoryDropdown();
+    return;
+  }
+  if (query.length < 2) {
     DOM.suggestionsDropdown.style.display = 'none';
     return;
   }
@@ -771,6 +785,56 @@ function handleSearchInput() {
       console.warn('Suggest error:', err);
     }
   }, 220);
+}
+
+function saveSearchHistory(query) {
+  const clean = (query || '').trim();
+  if (!clean) return;
+  state.searchHistory = [clean, ...(state.searchHistory || []).filter(q => q.toLowerCase() !== clean.toLowerCase())].slice(0, 7);
+  localStorage.setItem('room206_search_history', JSON.stringify(state.searchHistory));
+}
+
+function renderSearchHistoryDropdown() {
+  if (!DOM.suggestionsDropdown) return;
+  const hist = (state.searchHistory || []).slice(0, 7);
+  if (hist.length === 0) {
+    DOM.suggestionsDropdown.style.display = 'none';
+    return;
+  }
+  DOM.suggestionsDropdown.innerHTML = `
+    <div style="padding:8px 14px;font-size:0.75rem;color:#8fa0b5;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;">
+      <span><i class="fa-solid fa-clock-rotate-left"></i> Recent Searches</span>
+    </div>
+  ` + hist.map(q => `
+    <div class="suggestion-card search-history-item" data-query="${escapeHtml(q)}" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+        <i class="fa-solid fa-magnifying-glass" style="color:#8fa0b5;font-size:0.85rem;"></i>
+        <span class="suggest-title" style="font-size:0.9rem;">${escapeHtml(q)}</span>
+      </div>
+      <button class="search-hist-del" data-del="${escapeHtml(q)}" title="Remove" style="background:none;border:none;color:#8fa0b5;cursor:pointer;padding:4px 6px;font-size:0.85rem;"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+  `).join('');
+
+  DOM.suggestionsDropdown.querySelectorAll('.search-history-item').forEach(row => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.search-hist-del')) return;
+      const q = row.getAttribute('data-query');
+      DOM.suggestionsDropdown.style.display = 'none';
+      executeSearch(q, 'all');
+    });
+  });
+
+  DOM.suggestionsDropdown.querySelectorAll('.search-hist-del').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetQ = btn.getAttribute('data-del');
+      state.searchHistory = (state.searchHistory || []).filter(q => q !== targetQ);
+      localStorage.setItem('room206_search_history', JSON.stringify(state.searchHistory));
+      renderSearchHistoryDropdown();
+    });
+  });
+
+  DOM.suggestionsDropdown.style.display = 'block';
 }
 
 function renderRichSuggestions(suggestions) {
@@ -806,6 +870,12 @@ function renderRichSuggestions(suggestions) {
 
 async function executeSearch(query, provider = 'all') {
   if (!query) return;
+  saveSearchHistory(query);
+  if (DOM.searchInput) {
+    DOM.searchInput.value = '';
+    if (DOM.searchClear) DOM.searchClear.style.display = 'none';
+    if (DOM.suggestionsDropdown) DOM.suggestionsDropdown.style.display = 'none';
+  }
   handleNavigation('search', false);
   DOM.searchHeaderTitle.innerHTML = `<i class="fa-solid fa-magnifying-glass"></i> Search: "${escapeHtml(query)}"`;
   DOM.searchGrid.innerHTML = `<div class="loading-spinner"><div class="spinner"></div><p>Searching across all engines...</p></div>`;
@@ -831,7 +901,10 @@ async function executeSearch(query, provider = 'all') {
 }
 
 // ----------------- Disney+ / Hotstar Details Modal -----------------
-async function openDetails(subjectId, autoPlay = false, targetDubId = null) {
+async function openDetails(subjectId, autoPlay = false, targetDubId = null, keepServers = false) {
+  if (!keepServers) {
+    state.currentMergedServers = [];
+  }
   if (!autoPlay) {
     const shareQuery = `?id=${encodeURIComponent(subjectId)}`;
     if (!history.state || history.state.view !== 'details') {
@@ -999,7 +1072,8 @@ function renderModalServers(servers, activeId) {
         state.activeDub = { id: srvId, language: state.activeDub ? state.activeDub.language : 'Original Audio' };
       } else {
         state.itemServersMap[srvId] = servers;
-        openDetails(srvId, false);
+        state.currentMergedServers = servers;
+        openDetails(srvId, false, null, true);
       }
     });
   });
@@ -2020,15 +2094,57 @@ function seekRelative(seconds) {
   DOM.videoElement.currentTime = Math.max(0, Math.min(dur, cur + seconds));
 }
 
-function seekToPosition(e) {
+function getScrubPosition(e) {
   const rect = DOM.progressTrack.getBoundingClientRect();
-  const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  DOM.videoElement.currentTime = pos * (DOM.videoElement.duration || 0);
+  const clientX = (e.touches && e.touches[0])
+    ? e.touches[0].clientX
+    : (e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : e.clientX);
+  return Math.max(0, Math.min(1, (clientX - rect.left) / (rect.width || 1)));
+}
+
+function updateScrubUI(pos) {
+  const dur = DOM.videoElement.duration || 0;
+  const percent = pos * 100;
+  DOM.progressFilled.style.width = `${percent}%`;
+  const thumb = document.querySelector('.player-progress-thumb');
+  if (thumb) thumb.style.left = `${percent}%`;
+  if (dur > 0) {
+    DOM.currentTime.textContent = formatTime(pos * dur);
+    DOM.progressHoverTime.textContent = formatTime(pos * dur);
+    DOM.progressHoverTime.style.left = `${percent}%`;
+    DOM.progressHoverTime.style.display = 'block';
+  }
+}
+
+function startProgressScrub(e) {
+  e.stopPropagation();
+  if (e.type === 'touchstart') e.preventDefault();
+  state.isScrubbing = true;
+  const pos = getScrubPosition(e);
+  updateScrubUI(pos);
+}
+
+function moveProgressScrub(e) {
+  if (!state.isScrubbing) return;
+  if (e.type === 'touchmove') e.preventDefault();
+  const pos = getScrubPosition(e);
+  updateScrubUI(pos);
+}
+
+function endProgressScrub(e) {
+  if (!state.isScrubbing) return;
+  state.isScrubbing = false;
+  const pos = getScrubPosition(e);
+  const dur = DOM.videoElement.duration || 0;
+  if (dur > 0) {
+    DOM.videoElement.currentTime = pos * dur;
+  }
+  DOM.progressHoverTime.style.display = 'none';
+  resetControlsTimer();
 }
 
 function handleProgressHover(e) {
-  const rect = DOM.progressTrack.getBoundingClientRect();
-  const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const pos = getScrubPosition(e);
   const time = pos * (DOM.videoElement.duration || 0);
   DOM.progressHoverTime.textContent = formatTime(time);
   DOM.progressHoverTime.style.left = `${pos * 100}%`;
@@ -2039,14 +2155,16 @@ function updateVideoProgress() {
   const current = DOM.videoElement.currentTime || 0;
   const duration = DOM.videoElement.duration || 0;
 
-  DOM.currentTime.textContent = formatTime(current);
-  DOM.totalDuration.textContent = formatTime(duration);
+  if (!state.isScrubbing) {
+    DOM.currentTime.textContent = formatTime(current);
+    DOM.totalDuration.textContent = formatTime(duration);
 
-  if (duration > 0) {
-    const percent = (current / duration) * 100;
-    DOM.progressFilled.style.width = `${percent}%`;
-    const thumb = document.querySelector('.player-progress-thumb');
-    if (thumb) thumb.style.left = `${percent}%`;
+    if (duration > 0) {
+      const percent = (current / duration) * 100;
+      DOM.progressFilled.style.width = `${percent}%`;
+      const thumb = document.querySelector('.player-progress-thumb');
+      if (thumb) thumb.style.left = `${percent}%`;
+    }
   }
 
   if (DOM.videoElement.buffered.length > 0 && duration > 0) {

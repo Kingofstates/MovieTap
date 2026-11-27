@@ -2345,27 +2345,47 @@ video::cue {
     color: #ffffff;
   }
 
-  /* 6. Catalog Sections & Clean Full-Width 2-Column Grid */
+  /* Hide Action, Trending Movies & TV Shows filter tags on mobile UI */
+  .quick-genre-tags .genre-tag[data-query="action"],
+  .quick-genre-tags .genre-tag[data-query="trending"],
+  .section-actions .pill-btn[data-filter="series"] {
+    display: none;
+  }
+
+  /* 6. Catalog Sections & Compact 3-Column Mobile Grid */
   .catalog-section {
-    padding: 16px 12px;
-    margin-top: 14px;
+    padding: 12px 10px;
+    margin-top: 10px;
     width: 100%;
   }
 
   .section-header {
     flex-direction: column;
     align-items: flex-start;
-    gap: 10px;
-    margin-bottom: 12px;
+    gap: 8px;
+    margin-bottom: 10px;
     width: 100%;
   }
 
+  /* Keep Watch History title and Clear History button horizontal on mobile */
+  #continueWatchingSection .section-header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  #continueWatchingSection .section-header .btn-text {
+    font-size: 0.78rem;
+    padding: 4px 8px;
+    white-space: nowrap;
+  }
+
   .section-header h2 {
-    font-size: 1.18rem;
+    font-size: 1.05rem;
     font-weight: 700;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
 
   .section-actions {
@@ -2383,21 +2403,31 @@ video::cue {
 
   .section-actions .pill-btn {
     flex-shrink: 0;
-    padding: 6px 12px;
-    font-size: 0.76rem;
+    padding: 5px 11px;
+    font-size: 0.74rem;
     font-weight: 600;
     border-radius: 16px;
   }
 
   .media-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
     width: 100%;
   }
 
+  /* Compact Watch History horizontal cards on mobile */
+  .media-row.scroll-row {
+    gap: 8px;
+  }
+
+  .media-row.scroll-row .media-card {
+    min-width: 108px;
+    max-width: 114px;
+  }
+
   .media-card {
-    border-radius: 10px;
+    border-radius: 8px;
     background: #111726;
     border: 1px solid rgba(255, 255, 255, 0.08);
     overflow: hidden;
