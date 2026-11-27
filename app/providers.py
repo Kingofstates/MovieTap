@@ -575,8 +575,61 @@ async def fetch_external_page_details_and_servers(
     parsed_target = urllib.parse.urlparse(target_url)
     base_origin = f"{parsed_target.scheme}://{parsed_target.netloc}"
 
-    res = await http_client.get(target_url, headers=BROWSER_HEADERS, timeout=7.0, follow_redirects=True)
-    res.raise_for_status()
+    urls_to_try = [target_url]
+    if "watchanimeworld.one" in target_url:
+        urls_to_try.append(target_url.replace("watchanimeworld.one", "animeworld-india.me"))
+
+    res = None
+    last_status = 0
+    for u in urls_to_try:
+        try:
+            r = await http_client.get(u, headers=BROWSER_HEADERS, timeout=7.0, follow_redirects=True)
+            last_status = r.status_code
+            if r.status_code == 200:
+                res = r
+                target_url = u
+                parsed_target = urllib.parse.urlparse(target_url)
+                base_origin = f"{parsed_target.scheme}://{parsed_target.netloc}"
+                break
+        except Exception:
+            pass
+
+    if res is None:
+        slug = parsed_target.path.rstrip("/").rsplit("/", 1)[-1]
+        fallback_title = clean_title(slug.replace("-", " ").title() or "Unknown Title")
+        is_series_guess = "/series/" in target_url.lower()
+        return {
+            "id": raw_id,
+            "title": fallback_title,
+            "raw_title": fallback_title,
+            "is_series": is_series_guess,
+            "subject_type": 2 if is_series_guess else 1,
+            "year": extract_year_from_text(fallback_title, ""),
+            "duration": "",
+            "genres": ["Anime", "Animation"] if provider_label == "ANIMEWORLD" else ["Cinema"],
+            "description": (
+                f"{provider_label} ({parsed_target.netloc}) blocked this cloud server IP (HTTP {last_status}). "
+                "Please select another server (e.g. MovieBox / HiAnime / Dramachi) above, or run the app locally (`python run.py`) to stream directly from this source."
+            ),
+            "director": "",
+            "stars": "",
+            "rating": "8.5",
+            "poster_url": "",
+            "seasons": [],
+            "dubs": [{
+                "id": raw_id,
+                "subject_id": raw_id,
+                "language": "Unavailable on Cloud IP",
+                "raw_language": "Unavailable",
+                "title": "Unavailable on Cloud IP",
+                "is_current": True,
+            }],
+            "servers": [],
+            "active_dub_index": 0,
+            "active_language": "Unavailable on Cloud IP",
+            "provider": provider_label,
+        }
+
     soup = BeautifulSoup(res.text, "html.parser")
 
     title_el = soup.select_one("h1.entry-title, h1.title, h1, .film-name, .heading-name")
