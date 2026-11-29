@@ -724,15 +724,20 @@ class MovieBoxClient:
         except Exception as e:
             logger.warning(f"Error querying play info: {e}")
 
-        # Prioritize MP4 over DASH for native browser HTML5 playback
-        # and sort by resolution descending (1080p -> 720p -> 480p -> 360p)
-        streams.sort(key=lambda s: (s["format"] == "MP4", s["resolution"]), reverse=True)
+        def _is_h264(s: dict) -> bool:
+            c = (s.get("codec") or "").lower()
+            u = (s.get("url") or "").lower()
+            return not ("265" in c or "hevc" in c or "hvc1" in c or "hev1" in c or "h265" in u or "hevc" in u)
+
+        # Prioritize MP4 + H.264 (universal laptop/mobile video support) over HEVC/DASH, sorted by resolution descending
+        streams.sort(key=lambda s: (s["format"] == "MP4", _is_h264(s), s["resolution"]), reverse=True)
         
-        # Deduplicate streams with same resolution and format, keeping highest size
+        # Deduplicate streams with same resolution, format, and codec family
         unique_streams = []
         seen_qualities = set()
         for s in streams:
-            key = (s["resolution"], s["format"])
+            codec_fam = "h264" if _is_h264(s) else "hevc"
+            key = (s["resolution"], s["format"], codec_fam)
             if key not in seen_qualities:
                 seen_qualities.add(key)
                 unique_streams.append(s)

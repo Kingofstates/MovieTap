@@ -319,6 +319,7 @@
 
       <!-- Clean Touch/Click Gesture Layer for Single-Tap Play/Pause & Double-Tap Seek (-10s/+10s) -->
       <div class="player-gesture-layer" id="playerGestureLayer">
+        <div class="zoom-badge-overlay" id="zoomBadgeOverlay">Fit (100%)</div>
         <div class="seek-indicator seek-indicator-left" id="seekLeftIndicator">
           <i class="fa-solid fa-rotate-left"></i>
           <span id="seekLeftText">-10s</span>
@@ -327,6 +328,19 @@
           <i class="fa-solid fa-rotate-right"></i>
           <span id="seekRightText">+10s</span>
         </div>
+      </div>
+
+      <!-- Laptop Right-Click Custom Context Menu -->
+      <div class="player-context-menu" id="playerContextMenu">
+        <div class="context-menu-header"><i class="fa-solid fa-magnifying-glass-plus"></i> Video Zoom</div>
+        <button class="context-menu-item active" data-zoom="fit"><i class="fa-solid fa-compress"></i> Fit Screen (100%)</button>
+        <button class="context-menu-item" data-zoom="fill"><i class="fa-solid fa-expand"></i> Fill Screen (Zoom)</button>
+        <button class="context-menu-item" data-zoom="1.25"><i class="fa-solid fa-magnifying-glass-plus"></i> Zoom 125%</button>
+        <button class="context-menu-item" data-zoom="1.5"><i class="fa-solid fa-magnifying-glass-plus"></i> Zoom 150%</button>
+        <button class="context-menu-item" data-zoom="2.0"><i class="fa-solid fa-magnifying-glass-plus"></i> Zoom 200%</button>
+        <div class="context-menu-divider"></div>
+        <button class="context-menu-item" id="ctxPlayPause"><i class="fa-solid fa-play"></i> Play / Pause</button>
+        <button class="context-menu-item" id="ctxCopyLink"><i class="fa-solid fa-link"></i> Copy Video Link</button>
       </div>
 
       <!-- Player Top Bar -->
@@ -436,6 +450,23 @@
                   <button class="dropdown-item" data-speed="1.25">1.25x</button>
                   <button class="dropdown-item" data-speed="1.5">1.5x</button>
                   <button class="dropdown-item" data-speed="2.0">2.0x</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Video Zoom / Aspect Menu -->
+            <div class="dropdown-wrapper">
+              <button class="ctrl-btn" id="btnZoom" title="Zoom / Aspect Ratio">
+                <i class="fa-solid fa-magnifying-glass-plus"></i> <span id="zoomLabel">Fit</span>
+              </button>
+              <div class="dropdown-menu" id="zoomMenu">
+                <div class="dropdown-header">Video Zoom</div>
+                <div class="dropdown-list">
+                  <button class="dropdown-item active" data-zoom="fit">Fit (100%)</button>
+                  <button class="dropdown-item" data-zoom="fill">Fill Screen</button>
+                  <button class="dropdown-item" data-zoom="1.25">125%</button>
+                  <button class="dropdown-item" data-zoom="1.5">150%</button>
+                  <button class="dropdown-item" data-zoom="2.0">200%</button>
                 </div>
               </div>
             </div>

@@ -207,6 +207,13 @@ const DOM = {
   btnSpeed: document.getElementById('btnSpeed'),
   speedLabel: document.getElementById('speedLabel'),
   speedMenu: document.getElementById('speedMenu'),
+  btnZoom: document.getElementById('btnZoom'),
+  zoomLabel: document.getElementById('zoomLabel'),
+  zoomMenu: document.getElementById('zoomMenu'),
+  zoomBadgeOverlay: document.getElementById('zoomBadgeOverlay'),
+  playerContextMenu: document.getElementById('playerContextMenu'),
+  ctxPlayPause: document.getElementById('ctxPlayPause'),
+  ctxCopyLink: document.getElementById('ctxCopyLink'),
   btnPlayerDownload: document.getElementById('btnPlayerDownload'),
   btnPiP: document.getElementById('btnPiP'),
   btnFullscreen: document.getElementById('btnFullscreen'),
@@ -506,6 +513,91 @@ function initEventListeners() {
     });
   });
 
+  // Video Zoom Menu (Settings Button)
+  if (DOM.btnZoom && DOM.zoomMenu) {
+    DOM.btnZoom.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDropdown(DOM.zoomMenu);
+    });
+    DOM.zoomMenu.querySelectorAll('.dropdown-item').forEach(item => {
+      item.addEventListener('click', () => {
+        const z = item.getAttribute('data-zoom');
+        applyVideoZoom(z === 'fit' || z === 'fill' ? z : parseFloat(z));
+        DOM.zoomMenu.classList.remove('active');
+      });
+    });
+  }
+
+  // Mobile 2-Finger Pinch-to-Zoom on Gesture Layer
+  if (DOM.playerGestureLayer) {
+    let pinchStartDist = 0;
+    let pinchStartScale = 1.0;
+    DOM.playerGestureLayer.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches.length === 2) {
+        e.preventDefault();
+        state.isPinching = true;
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchStartDist = Math.hypot(dx, dy) || 1;
+        pinchStartScale = typeof state.videoZoom === 'number' ? state.videoZoom : (state.videoZoom === 'fill' ? 1.2 : 1.0);
+      }
+    }, { passive: false });
+    DOM.playerGestureLayer.addEventListener('touchmove', (e) => {
+      if (state.isPinching && e.touches && e.touches.length === 2) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy) || pinchStartDist;
+        const nextScale = Math.max(1.0, Math.min(3.0, +(pinchStartScale * (dist / pinchStartDist)).toFixed(2)));
+        applyVideoZoom(nextScale);
+      }
+    }, { passive: false });
+    DOM.playerGestureLayer.addEventListener('touchend', (e) => {
+      if (state.isPinching && (!e.touches || e.touches.length < 2)) {
+        setTimeout(() => { state.isPinching = false; }, 120);
+      }
+    });
+  }
+
+  // Laptop Right-Click Context Menu on Video Player
+  if (DOM.playerContainer && DOM.playerContextMenu) {
+    DOM.playerContainer.addEventListener('contextmenu', (e) => {
+      if (DOM.embedPlayerFrame && DOM.embedPlayerFrame.style.display === 'block') return;
+      e.preventDefault();
+      const menu = DOM.playerContextMenu;
+      menu.classList.add('active');
+      const maxX = window.innerWidth - menu.offsetWidth - 12;
+      const maxY = window.innerHeight - menu.offsetHeight - 12;
+      menu.style.left = `${Math.max(8, Math.min(e.clientX, maxX))}px`;
+      menu.style.top = `${Math.max(8, Math.min(e.clientY, maxY))}px`;
+    });
+    DOM.playerContextMenu.querySelectorAll('.context-menu-item[data-zoom]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const z = btn.getAttribute('data-zoom');
+        applyVideoZoom(z === 'fit' || z === 'fill' ? z : parseFloat(z));
+        DOM.playerContextMenu.classList.remove('active');
+      });
+    });
+    if (DOM.ctxPlayPause) {
+      DOM.ctxPlayPause.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePlayPause();
+        DOM.playerContextMenu.classList.remove('active');
+      });
+    }
+    if (DOM.ctxCopyLink) {
+      DOM.ctxCopyLink.addEventListener('click', (e) => {
+        e.stopPropagation();
+        shareCurrentMedia(true);
+        DOM.playerContextMenu.classList.remove('active');
+      });
+    }
+    document.addEventListener('click', () => {
+      if (DOM.playerContextMenu) DOM.playerContextMenu.classList.remove('active');
+    });
+  }
+
   // In-Player Download Button
   DOM.btnPlayerDownload.addEventListener('click', () => {
     if (state.currentDetails) openDownloadModal(state.currentDetails, state.activeDub);
@@ -517,10 +609,13 @@ function initEventListeners() {
     DOM.btnNextEpisode.addEventListener('click', playNextEpisode);
   }
 
-  // Video Events
+  // Video Events (debounced spinner + runtime black-screen H.264 auto-fallback)
   DOM.videoElement.addEventListener('timeupdate', () => {
     updateVideoProgress();
     state.lastProgressWallTime = Date.now();
+    if (DOM.videoElement.currentTime > 45) {
+      state.streamRecoveryAttempts = 0;
+    }
   });
   DOM.videoElement.addEventListener('play', () => {
     state.isPlaying = true;
@@ -530,29 +625,43 @@ function initEventListeners() {
   });
   DOM.videoElement.addEventListener('pause', () => {
     state.isPlaying = false;
+    clearTimeout(state.spinnerDelayTimer);
+    DOM.playerSpinner.classList.remove('visible');
     DOM.btnPlayPause.innerHTML = '<i class="fa-solid fa-play"></i>';
     DOM.playerBigPlayBtn.classList.add('visible');
   });
   DOM.videoElement.addEventListener('waiting', () => {
-    DOM.playerSpinner.classList.add('visible');
+    clearTimeout(state.spinnerDelayTimer);
+    state.spinnerDelayTimer = setTimeout(() => {
+      if (!DOM.videoElement.paused && DOM.videoElement.readyState < 3) {
+        DOM.playerSpinner.classList.add('visible');
+      }
+    }, 450);
   });
   DOM.videoElement.addEventListener('stalled', () => {
-    if (!DOM.videoElement.paused) {
-      DOM.playerSpinner.classList.add('visible');
-    }
+    clearTimeout(state.spinnerDelayTimer);
+    state.spinnerDelayTimer = setTimeout(() => {
+      if (!DOM.videoElement.paused && DOM.videoElement.readyState < 3) {
+        DOM.playerSpinner.classList.add('visible');
+      }
+    }, 450);
   });
   DOM.videoElement.addEventListener('canplay', () => {
+    clearTimeout(state.spinnerDelayTimer);
     DOM.playerSpinner.classList.remove('visible');
     state.lastProgressWallTime = Date.now();
   });
   DOM.videoElement.addEventListener('loadeddata', () => {
+    clearTimeout(state.spinnerDelayTimer);
     DOM.playerSpinner.classList.remove('visible');
     state.lastProgressWallTime = Date.now();
+    scheduleVideoTrackCheck();
   });
   DOM.videoElement.addEventListener('playing', () => {
+    clearTimeout(state.spinnerDelayTimer);
     DOM.playerSpinner.classList.remove('visible');
     state.lastProgressWallTime = Date.now();
-    state.streamRecoveryAttempts = 0;
+    scheduleVideoTrackCheck();
   });
   DOM.videoElement.addEventListener('error', () => {
     DOM.playerSpinner.classList.remove('visible');
@@ -1460,7 +1569,7 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
     }
 
     state.currentStreams = data.streams;
-    const topStream = data.streams[0];
+    const topStream = data.streams.find(isStreamVideoSupported) || data.streams[0];
     state.activeStream = topStream;
 
     DOM.playerQualityBadge.innerHTML = `<i class="fa-solid fa-gear"></i> ${topStream.quality}`;
@@ -1481,22 +1590,57 @@ async function startPlayback(media, dub, season = 0, episode = 0) {
   }
 }
 
-function canPlayDashStream(stream) {
-  if (!window.dashjs || typeof MediaSource === 'undefined') return false;
-  // If the stream is explicitly HEVC or H265, test if MediaSource supports hev1
-  if (stream) {
-    const codecStr = (stream.codec || '').toLowerCase();
-    const urlStr = (stream.url || '').toLowerCase();
-    if (codecStr.includes('hevc') || codecStr.includes('h265') || urlStr.includes('h265')) {
-      const isHevcSupported = MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90"') ||
-                             MediaSource.isTypeSupported('video/mp4; codecs="hev1"') ||
-                             MediaSource.isTypeSupported('video/mp4; codecs="hvc1"');
-      if (!isHevcSupported) {
-        return false;
-      }
-    }
+function isStreamVideoSupported(stream) {
+  if (!stream) return true;
+  const codecStr = (stream.codec || '').toLowerCase();
+  const urlStr = (stream.url || '').toLowerCase();
+  const isHevc = codecStr.includes('hevc') || codecStr.includes('h265') || codecStr.includes('hvc1') || codecStr.includes('hev1') || urlStr.includes('h265') || urlStr.includes('hevc');
+  if (isHevc) {
+    const canMp4Hevc = DOM.videoElement && typeof DOM.videoElement.canPlayType === 'function' && (
+      DOM.videoElement.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') !== '' ||
+      DOM.videoElement.canPlayType('video/mp4; codecs="hev1.1.6.L120.90"') !== ''
+    );
+    const canMseHevc = typeof MediaSource !== 'undefined' && (
+      MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90"') ||
+      MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"')
+    );
+    return canMp4Hevc || canMseHevc;
   }
   return true;
+}
+
+function canPlayDashStream(stream) {
+  if (!window.dashjs || typeof MediaSource === 'undefined') return false;
+  return isStreamVideoSupported(stream);
+}
+
+let videoTrackCheckTimer = null;
+function scheduleVideoTrackCheck() {
+  clearTimeout(videoTrackCheckTimer);
+  videoTrackCheckTimer = setTimeout(() => {
+    if (!DOM.playerModal.classList.contains('active') || !DOM.videoElement) return;
+    if (DOM.embedPlayerFrame && DOM.embedPlayerFrame.style.display === 'block') return;
+    // Detect sound-only / black-screen (HEVC unsupported by laptop browser)
+    if (!DOM.videoElement.paused && DOM.videoElement.readyState >= 2 &&
+        DOM.videoElement.videoWidth === 0 && DOM.videoElement.videoHeight === 0) {
+      const resumeAt = DOM.videoElement.currentTime || 0;
+      const curUrl = state.activeStream ? state.activeStream.proxy_url : '';
+      const h264Alt = (state.currentStreams || []).find(s =>
+        s.proxy_url !== curUrl && isStreamVideoSupported(s) && s.format !== 'EMBED'
+      );
+      if (h264Alt) {
+        showToast(`Switched to ${h264Alt.quality} H.264 stream for video playback`);
+        state.activeStream = h264Alt;
+        DOM.qualityBadgeLabel.textContent = h264Alt.quality;
+        DOM.playerQualityBadge.innerHTML = `<i class="fa-solid fa-gear"></i> ${h264Alt.quality}`;
+        playStream(h264Alt.proxy_url, resumeAt);
+      } else if (state.activeStream && state.activeStream.url && !DOM.videoElement.src.includes('transcode=true')) {
+        showToast('Converting video to laptop-compatible H.264...');
+        const transcodeUrl = `/api/stream_mp4?url=${encodeURIComponent(state.activeStream.url)}&cookie=${encodeURIComponent(state.activeStream.sign_cookie || '')}&transcode=true`;
+        playStream(transcodeUrl, resumeAt);
+      }
+    }
+  }, 1800);
 }
 
 function handlePlaybackFailure(failedUrl, userMsg) {
@@ -1627,6 +1771,12 @@ function playStream(streamUrl, startTime = 0) {
     player.updateSettings({
       streaming: {
         lowLatencyEnabled: false,
+        buffer: {
+          bufferTimeAtTopQuality: 60,
+          bufferTimeAtTopQualityLongForm: 90,
+          initialBufferLevel: 8,
+          fastSwitchEnabled: true
+        },
         abr: {
           autoSwitchBitrate: { video: true }
         }
@@ -1932,6 +2082,10 @@ function switchQuality(newStream) {
 // ----------------- Core Player Controls & Seekbar -----------------
 function closePlayer(fromPopState = false) {
   state.playbackSessionId = (state.playbackSessionId || 0) + 1;
+  clearTimeout(videoTrackCheckTimer);
+  clearTimeout(state.spinnerDelayTimer);
+  applyVideoZoom('fit', true);
+  if (DOM.playerContextMenu) DOM.playerContextMenu.classList.remove('active');
   saveCurrentProgress();
   clearTimeout(state.playbackStallTimeout);
   stopPlaybackStallWatchdog();
@@ -2014,7 +2168,7 @@ function startPlaybackStallWatchdog() {
       return;
     }
     const stalledMs = Date.now() - (state.lastProgressWallTime || Date.now());
-    if (stalledMs > 12000 && !state.isRecoveringStream) {
+    if (DOM.videoElement.readyState < 3 && stalledMs > 15000 && !state.isRecoveringStream) {
       recoverStalledPlayback('Refreshing stream connection...');
     }
   }, 2500);
@@ -2086,10 +2240,12 @@ function showSeekFeedback(side, totalSec) {
 }
 
 function handlePlayerGesture(e) {
+  if (state.isPinching) return;
   if (e.target.closest('#playerControlsBar') ||
       e.target.closest('#playerTopBar') ||
       e.target.closest('#audioSubDrawer') ||
       e.target.closest('#playerBigPlayBtn') ||
+      e.target.closest('#playerContextMenu') ||
       e.target.closest('.dropdown-menu')) {
     return;
   }
@@ -2400,9 +2556,56 @@ function toggleDropdown(dropdown) {
   if (!isOpen) dropdown.classList.add('active');
 }
 
+let zoomBadgeTimer = null;
+function applyVideoZoom(modeOrScale, silent = false) {
+  if (!DOM.videoElement) return;
+  state.videoZoom = modeOrScale;
+  let badgeText = 'Fit (100%)';
+  let btnText = 'Fit';
+
+  if (modeOrScale === 'fit') {
+    DOM.videoElement.style.objectFit = 'contain';
+    DOM.videoElement.style.transform = 'scale(1)';
+  } else if (modeOrScale === 'fill') {
+    DOM.videoElement.style.objectFit = 'cover';
+    DOM.videoElement.style.transform = 'scale(1)';
+    badgeText = 'Fill Screen';
+    btnText = 'Fill';
+  } else {
+    const scale = Math.max(1.0, Math.min(3.0, Number(modeOrScale) || 1.0));
+    DOM.videoElement.style.objectFit = 'contain';
+    DOM.videoElement.style.transform = `scale(${scale})`;
+    badgeText = `Zoom ${Math.round(scale * 100)}%`;
+    btnText = `${scale.toFixed(1).replace(/\.0$/, '')}x`;
+  }
+
+  if (DOM.zoomLabel) DOM.zoomLabel.textContent = btnText;
+  const activeKey = String(modeOrScale);
+  if (DOM.zoomMenu) {
+    DOM.zoomMenu.querySelectorAll('.dropdown-item').forEach(i => {
+      i.classList.toggle('active', i.getAttribute('data-zoom') === activeKey);
+    });
+  }
+  if (DOM.playerContextMenu) {
+    DOM.playerContextMenu.querySelectorAll('.context-menu-item[data-zoom]').forEach(i => {
+      i.classList.toggle('active', i.getAttribute('data-zoom') === activeKey);
+    });
+  }
+  if (!silent && DOM.zoomBadgeOverlay) {
+    DOM.zoomBadgeOverlay.textContent = badgeText;
+    DOM.zoomBadgeOverlay.classList.add('visible');
+    clearTimeout(zoomBadgeTimer);
+    zoomBadgeTimer = setTimeout(() => {
+      if (DOM.zoomBadgeOverlay) DOM.zoomBadgeOverlay.classList.remove('visible');
+    }, 1100);
+  }
+}
+
 function closeAllDropdowns() {
   DOM.qualityMenu.classList.remove('active');
   DOM.speedMenu.classList.remove('active');
+  if (DOM.zoomMenu) DOM.zoomMenu.classList.remove('active');
+  if (DOM.playerContextMenu) DOM.playerContextMenu.classList.remove('active');
 }
 
 // ----------------- Keyboard Shortcuts -----------------

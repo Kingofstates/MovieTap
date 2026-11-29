@@ -725,12 +725,11 @@ async def download_subtitle(url: str = Query(...), filename: Optional[str] = Que
 async def stream_mp4_proxy(
     request: Request,
     url: str = Query(...),
-    cookie: Optional[str] = Query(None)
+    cookie: Optional[str] = Query(None),
+    transcode: bool = Query(False)
 ):
     """
-    On-the-fly progressive MP4 remuxing stream proxy.
-    Allows DASH streams or raw CDN streams to play seamlessly in standard HTML5 <video src>
-    without requiring client-side MPEG-DASH MSE or MediaSource decoder capabilities.
+    On-the-fly progressive MP4 remuxing (or H.264 transcoding fallback) stream proxy.
     """
     ffmpeg_headers = f"User-Agent: {client.user_agent}\r\n"
     if ".mpd" in url.lower() or "dash" in url.lower():
@@ -738,12 +737,13 @@ async def stream_mp4_proxy(
     if cookie:
         ffmpeg_headers += f"Cookie: {cookie}\r\n"
 
+    v_codec = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p"] if transcode else ["-c:v", "copy"]
     cmd = [
         "ffmpeg", "-y",
         "-headers", ffmpeg_headers,
         "-i", url,
-        "-c:v", "copy",
-        "-c:a", "copy",
+        *v_codec,
+        "-c:a", "aac" if transcode else "copy",
         "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
         "-f", "mp4",
         "pipe:1"
@@ -926,6 +926,7 @@ async def stream_proxy(
             "Accept-Ranges": "bytes",
             "Content-Type": upstream_resp.headers.get("content-type", "video/mp4"),
             "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public, max-age=3600",
         }
 
         if "content-range" in upstream_resp.headers:
@@ -963,7 +964,7 @@ async def stream_proxy(
 
             while True:
                 try:
-                    async for chunk in upstream_resp.aiter_bytes(chunk_size=64 * 1024):
+                    async for chunk in upstream_resp.aiter_bytes(chunk_size=256 * 1024):
                         bytes_sent += len(chunk)
                         yield chunk
                     # Completed cleanly if we have no expected_len or reached expected_len
