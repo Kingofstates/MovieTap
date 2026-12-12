@@ -87,7 +87,7 @@ def get_cached_catalog(key: str) -> Optional[list]:
     return None
 
 def set_cached_catalog(key: str, data: list):
-    if data:
+    if data and len(data) >= 10:
         HOMEPAGE_CACHE[key] = data
         HOMEPAGE_CACHE_TIME[key] = time.time()
 
@@ -278,21 +278,35 @@ async def get_homepage(tab: str = "2", page: int = 1):
 
         items = [it for it in items if not is_excluded_kids_or_serial(it)]
 
-        # Automatic fallback if primary MovieBox feed returns empty on cloud IPs (e.g. Render)
-        if not items:
+        # Automatic fallback if primary MovieBox feed returns empty or sparse on cloud IPs (e.g. Render)
+        if len(items) < 16:
             t_low = tab.lower()
             fallback_queries = (
-                ["naruto", "demon slayer", "one piece"] if t_low in ["anime", "animes", "animation"]
-                else ["avengers", "spider-man", "batman"] if t_low == "marvel"
-                else ["squid game", "stranger things", "loki"] if t_low in ["series", "tv", "5"]
-                else ["avengers", "pushpa", "rrr", "john wick"]
+                ["naruto", "demon slayer", "one piece", "attack on titan"] if t_low in ["anime", "animes", "animation"]
+                else ["avengers", "spider-man", "iron man", "thor"] if t_low == "marvel"
+                else ["squid game", "stranger things", "loki", "dark"] if t_low in ["series", "tv", "5"]
+                else ["avengers", "spider-man", "batman", "john wick", "pushpa", "rrr"]
             )
             h_client = get_http_client()
-            fb_results = await asyncio.gather(
-                *[aggregator.multi_search(h_client, q, provider="all") for q in fallback_queries],
-                return_exceptions=True
-            )
-            fb_flat = [it for sub in fb_results if isinstance(sub, list) for it in sub if not is_excluded_kids_or_serial(it)]
+            dramachi = DramachiProvider(h_client)
+            sem_fb = asyncio.Semaphore(2)
+
+            async def _fetch_fb(q: str):
+                async with sem_fb:
+                    res_d, res_m = await asyncio.gather(
+                        dramachi.search(q),
+                        aggregator.multi_search(h_client, q, provider="all"),
+                        return_exceptions=True
+                    )
+                    out = []
+                    if isinstance(res_d, list):
+                        out.extend(res_d)
+                    if isinstance(res_m, list):
+                        out.extend(res_m)
+                    return out
+
+            fb_results = await asyncio.gather(*[_fetch_fb(q) for q in fallback_queries], return_exceptions=True)
+            fb_flat = list(items) + [it for sub in fb_results if isinstance(sub, list) for it in sub if not is_excluded_kids_or_serial(it)]
             items = merge_and_deduplicate_items(fb_flat)
 
         set_cached_catalog(cache_key, items)
