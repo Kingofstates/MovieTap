@@ -453,13 +453,13 @@ async def get_streams(id: str = Query(...), season: int = 0, episode: int = 0):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 @app.get("/api/captions")
-async def get_captions(id: str = Query(...), rid: Optional[str] = Query(None)):
-    """Fetch subtitles and return WebVTT proxy links for HTML5 <track> elements"""
+async def get_captions(id: str = Query(...), rid: Optional[str] = Query(None), season: int = 0, episode: int = 0):
+    """Fetch subtitles and return WebVTT proxy links (with sibling resource_id fallback)"""
     try:
         if id.startswith("dramachi_"):
             return {"success": True, "captions": []}
             
-        raw_captions = client.get_captions(id, rid or "")
+        raw_captions = client.get_captions(id, rid or "", season=season, episode=episode)
         captions = []
         for cap in raw_captions:
             vtt_proxy_url = f"/api/subtitles/vtt?url={urllib.parse.quote(cap['url'], safe='')}"
@@ -726,13 +726,18 @@ async def stream_mp4_proxy(
     request: Request,
     url: str = Query(...),
     cookie: Optional[str] = Query(None),
-    transcode: bool = Query(False)
+    transcode: bool = Query(False),
+    referer: Optional[str] = Query(None),
+    ua: Optional[str] = Query(None)
 ):
     """
     On-the-fly progressive MP4 remuxing (or H.264 transcoding fallback) stream proxy.
+    Forwards custom proxyHeaders (Referer/User-Agent) per MovieBox-TUI v0.1.30 #244.
     """
-    ffmpeg_headers = f"User-Agent: {client.user_agent}\r\n"
-    if ".mpd" in url.lower() or "dash" in url.lower():
+    ffmpeg_headers = f"User-Agent: {ua or client.user_agent}\r\n"
+    if referer:
+        ffmpeg_headers += f"Referer: {referer}\r\n"
+    elif ".mpd" in url.lower() or "dash" in url.lower():
         ffmpeg_headers += f"Referer: {STREAM_REFERER}\r\n"
     if cookie:
         ffmpeg_headers += f"Cookie: {cookie}\r\n"
@@ -855,21 +860,26 @@ async def dash_segment_proxy(
 async def stream_proxy(
     request: Request,
     url: str = Query(...),
-    cookie: Optional[str] = Query(None)
+    cookie: Optional[str] = Query(None),
+    referer: Optional[str] = Query(None),
+    ua: Optional[str] = Query(None)
 ):
     """
     Streaming proxy with full HTTP 206 Partial Content byte-range support.
     Enables native HTML5 <video> seeking, buffering, and scrub without CORS/428 errors.
+    Forwards custom proxyHeaders (Referer/User-Agent) per MovieBox-TUI v0.1.30 #244.
     Automatically rewrites DASH MPD manifests with <BaseURL> pointing to /api/dash/segment/.
     """
     h_client = get_http_client()
 
-    # Forward Range header from browser
+    # Forward Range & optional custom proxyHeaders from upstream addon
     req_headers = {
-        "User-Agent": client.user_agent,
+        "User-Agent": ua or client.user_agent,
         "Accept": "*/*",
     }
-    if ".mpd" in url.lower() or "dash" in url.lower():
+    if referer:
+        req_headers["Referer"] = referer
+    elif ".mpd" in url.lower() or "dash" in url.lower():
         req_headers["Referer"] = STREAM_REFERER
     
     range_header = request.headers.get("range")

@@ -705,6 +705,10 @@ class MovieBoxClient:
             for s in p_streams:
                 url = s.get("url")
                 if url and url not in seen_urls:
+                    # MovieBox-TUI v0.1.27 (fb6b1e4): reject unhosted legacy /hls/ signed cookie targets
+                    sign_cookie = s.get("signCookie") or ""
+                    if "/hls/" in url.lower() or ("aHR0cHM6" in sign_cookie and "/hls/" in base64.b64decode(sign_cookie.split("urlprefix=", 1)[-1].split(":", 1)[0] + "===").decode("utf-8", errors="ignore").lower() if "urlprefix=" in sign_cookie else False):
+                        continue
                     seen_urls.add(url)
                     resolutions = s.get("resolutions") or "720"
                     res_val = int(resolutions.split(",")[0].rstrip("p")) if resolutions else 720
@@ -744,46 +748,51 @@ class MovieBoxClient:
 
         return unique_streams
 
-    def get_captions(self, subject_id: str, resource_id: str = "") -> List[dict]:
-        """Fetch subtitles/captions for a given subject & resource"""
-        if not resource_id:
-            try:
-                streams = self.get_streams(subject_id)
-                for s in streams:
-                    if s.get("resource_id"):
-                        resource_id = s["resource_id"]
-                        break
-            except Exception:
-                pass
-        if not resource_id:
-            return []
-        path = f"/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId={subject_id}&resourceId={resource_id}"
+    def get_captions(self, subject_id: str, resource_id: str = "", season: int = 0, episode: int = 0) -> List[dict]:
+        """Fetch subtitles/captions with sibling resource_id fallback (MovieBox-TUI v0.1.30 #236)"""
+        candidates = []
+        if resource_id:
+            candidates.append(str(resource_id))
         try:
-            res = self.get(path)
-            captions = res.get("extCaptions") or res.get("list") or []
-            results = []
-            seen_langs = set()
-            for cap in captions:
-                url = cap.get("url")
-                if not url or "aa348f2541d13ffe" in url:
-                    continue
-                lang = cap.get("lanName") or cap.get("lan") or "Unknown"
-                if lang in seen_langs:
-                    continue
-                seen_langs.add(lang)
-                results.append({
-                    "id": str(cap.get("id") or ""),
-                    "language": lang,
-                    "code": cap.get("lan", "en"),
-                    "url": url,
-                    "size": int(cap.get("size") or 0)
-                })
-            # Prioritize English at the top
-            results.sort(key=lambda c: (c["language"].lower() != "english", c["language"]))
-            return results
-        except Exception as e:
-            logger.warning(f"Error fetching captions: {e}")
+            streams = self.get_streams(subject_id, season=season, episode=episode)
+            for s in streams:
+                rid = str(s.get("resource_id") or "")
+                if rid and rid not in candidates:
+                    candidates.append(rid)
+        except Exception:
+            pass
+        if not candidates:
             return []
+
+        for cand_rid in candidates:
+            path = f"/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId={subject_id}&resourceId={cand_rid}"
+            try:
+                res = self.get(path)
+                captions = res.get("extCaptions") or res.get("list") or []
+                results = []
+                seen_langs = set()
+                for cap in captions:
+                    url = cap.get("url")
+                    if not url or "aa348f2541d13ffe" in url:
+                        continue
+                    lang = cap.get("lanName") or cap.get("lan") or "Unknown"
+                    if lang in seen_langs:
+                        continue
+                    seen_langs.add(lang)
+                    results.append({
+                        "id": str(cap.get("id") or ""),
+                        "language": lang,
+                        "code": cap.get("lan", "en"),
+                        "url": url,
+                        "size": int(cap.get("size") or 0)
+                    })
+                if results:
+                    # Prioritize English at the top
+                    results.sort(key=lambda c: (c["language"].lower() != "english", c["language"]))
+                    return results
+            except Exception as e:
+                logger.warning(f"Error fetching captions for rid {cand_rid}: {e}")
+        return []
 
     def _format_catalog_item(self, s: dict) -> dict:
         sid = str(s.get("subjectId") or s.get("id") or "")

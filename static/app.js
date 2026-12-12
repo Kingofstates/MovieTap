@@ -1932,10 +1932,12 @@ function closeAudioSubDrawer() {
   DOM.audioSubDrawer.classList.remove('active');
 }
 
-// ----------------- Fixed Subtitle Engine (No Duplicates) -----------------
+// ----------------- Fixed Subtitle Engine (Sibling Resource ID Fallback) -----------------
 async function loadSubtitlesForPlayer(subjectId, resourceId) {
   try {
-    const res = await fetch(`/api/captions?id=${subjectId}&rid=${resourceId}`);
+    const sNum = state.currentDetails && state.currentDetails.is_series ? state.selectedSeason : 0;
+    const epNum = state.currentDetails && state.currentDetails.is_series ? state.selectedEpisode : 0;
+    const res = await fetch(`/api/captions?id=${encodeURIComponent(subjectId)}&rid=${encodeURIComponent(resourceId || '')}&season=${sNum}&episode=${epNum}`);
     const data = await res.json();
     if (data.success && data.captions.length > 0) {
       state.currentCaptions = data.captions;
